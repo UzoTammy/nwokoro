@@ -6,7 +6,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from account.models import Preference
 from ..forms import NetworthPreferenceForm
-from ..locations import add_location, remove_location
+from ..locations import add_location, location_usage, remove_location
 
 
 class NetworthPreferenceView(LoginRequiredMixin, UserPassesTestMixin, UpdateView):
@@ -25,6 +25,9 @@ class NetworthPreferenceView(LoginRequiredMixin, UserPassesTestMixin, UpdateView
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['pref'] = self.get_object()
+        usage = location_usage(self.request.user)
+        context['locations'] = [dict(loc, records=usage[loc['code']])
+                                for loc in context['pref'].locations]
         return context
 
     def post(self, request, *args, **kwargs):
@@ -36,7 +39,7 @@ class NetworthPreferenceView(LoginRequiredMixin, UserPassesTestMixin, UpdateView
             return redirect('networth-preference')
         if action == 'remove':
             error = remove_location(request.user, request.POST.get('code'))
-            self._report(error, 'Location removed. Assets already in it are unchanged.')
+            self._report(error, 'Location removed.')
             return redirect('networth-preference')
         return super().post(request, *args, **kwargs)
 

@@ -4,8 +4,11 @@ import datetime
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
+from djmoney.money import Money
+
 from account.models import Preference
-from .locations import add_location, location_choices, remove_location
+from .locations import add_location, location_choices, location_usage, remove_location
+from .models import ExchangeRate, Saving
 
 STATIC = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
@@ -19,6 +22,12 @@ def make_user(email='owner@example.com'):
         password='a-strong-test-password')
 
 
+def seed_exchange_rates():
+    # Saving a record triggers a net-worth recalculation, which needs USD-based rates
+    for currency, rate in (('USD', 1), ('CAD', 1.4), ('NGN', 1500)):
+        ExchangeRate.objects.create(base_currency='USD', target_currency=currency, rate=rate)
+
+
 def codes(user):
     return [loc['code'] for loc in Preference.objects.get_or_create(user=user)[0].locations]
 
@@ -26,6 +35,7 @@ def codes(user):
 class LocationHelpersTest(TestCase):
 
     def setUp(self):
+        seed_exchange_rates()
         self.user = make_user()
 
     def test_new_user_starts_with_default_locations(self):
@@ -49,6 +59,18 @@ class LocationHelpersTest(TestCase):
         self.assertIsNotNone(remove_location(self.user, 'ZZ'))
         self.assertEqual(codes(self.user), ['CA'])
 
+    def test_location_with_records_cannot_be_removed(self):
+        add_location(self.user, 'GH', 'Ghana')
+        saving = Saving.objects.create(owner=self.user, holder='Bank', host_country='GH',
+                                       value=Money(100, 'USD'))
+        self.assertEqual(location_usage(self.user)['GH'], 1)
+        self.assertIn('1 record', remove_location(self.user, 'GH'))
+        self.assertIn('GH', codes(self.user))
+
+        saving.delete()
+        self.assertIsNone(remove_location(self.user, 'GH'))
+        self.assertNotIn('GH', codes(self.user))
+
     def test_choices_keep_a_removed_location_for_assets_already_in_it(self):
         remove_location(self.user, 'NG')
         self.assertNotIn('NG', [c for c, _ in location_choices(self.user)])
@@ -64,6 +86,7 @@ class LocationHelpersTest(TestCase):
 class LocationPagesTest(TestCase):
 
     def setUp(self):
+        seed_exchange_rates()
         self.user = make_user()
         self.client.force_login(self.user)
 
@@ -75,6 +98,18 @@ class LocationPagesTest(TestCase):
 
         self.client.post(url, {'location_action': 'remove', 'code': 'GH'})
         self.assertNotIn('GH', codes(self.user))
+
+    def test_preferences_page_locks_locations_with_records(self):
+        url = '/networth/preference/'
+        Saving.objects.create(owner=self.user, holder='Bank', host_country='NG',
+                              value=Money(100, 'NGN'))
+        page = self.client.get(url).content.decode()
+        self.assertIn('1 record', page)
+        self.assertNotIn('name="code" value="NG"', page)   # no Remove button for NG
+        self.assertIn('name="code" value="CA"', page)      # unused CA can be removed
+
+        self.client.post(url, {'location_action': 'remove', 'code': 'NG'})
+        self.assertIn('NG', codes(self.user))
 
     def test_asset_form_offers_the_users_locations(self):
         add_location(self.user, 'GH', 'Ghana')
