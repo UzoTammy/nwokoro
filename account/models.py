@@ -80,9 +80,23 @@ class User(AbstractBaseUser, PermissionsMixin):
             transaction_type="Withdrawal",
             amount=-points,
             description=description or 'Points withdrawn from account')
-     
+
+def default_locations():
+    """Starting list of asset locations for a new Preference (2-letter code + name)."""
+    return [
+        {'code': 'CA', 'name': 'Canada'},
+        {'code': 'NG', 'name': 'Nigeria'},
+        {'code': 'US', 'name': 'United States'},
+    ]
+
+
 class Preference(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='preference')
+
+    # ── Asset locations (where an asset is held; independent of its currency) ─
+    # List of {'code': 'GH', 'name': 'Ghana'}; managed on the Networth Preferences page
+    # and used as the "Host country" choices in the asset forms.
+    locations = models.JSONField(default=default_locations)
 
     # ── Holder lists (auto-managed by model save signals) ─────────────────────
     savings_holders     = models.JSONField(default=list)

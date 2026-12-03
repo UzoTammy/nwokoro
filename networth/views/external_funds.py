@@ -8,6 +8,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 
 from djmoney.models.fields import Money
 
+from ..locations import LocationChoicesMixin
 from ..forms import BorrowedFundForm, RewardFundForm, InjectFundForm
 from ..models import Saving, RewardFund, InjectFund, BorrowedFund, FinancialData
 from ..tools import exchange_rate
@@ -117,7 +118,7 @@ class InjectFundView(LoginRequiredMixin, FormView):
         return super().form_valid(form)
 
 
-class BorrowedFundView(LoginRequiredMixin, FormView):
+class BorrowedFundView(LocationChoicesMixin, LoginRequiredMixin, FormView):
     model = BorrowedFund
     template_name = 'networth/borrow_form.html'
     success_url = reverse_lazy('networth-external-fund-home')

@@ -9,12 +9,13 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from djmoney.models.fields import Money
 
+from ..locations import LocationChoicesMixin
 from ..forms import InvestmentCreateForm, InvestmentUpdateForm, InvestmentRolloverForm, InvestmentTerminationForm
 from ..models import Saving, Investment, FinancialData
 from ..tools import get_assets_liabilities, exchange_rate, get_value, ytd_roi
 
 
-class InvestmentCreateView(LoginRequiredMixin, FormView):
+class InvestmentCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
     form_class = InvestmentCreateForm
     template_name = 'networth/investment_form.html'
 
@@ -117,7 +118,7 @@ class InvestmentDetailView(LoginRequiredMixin, DetailView):
     model = Investment
 
 
-class InvestmentUpdateView(LoginRequiredMixin, UpdateView):
+class InvestmentUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Investment
     success_url = reverse_lazy('networth-home')
     form_class = InvestmentUpdateForm

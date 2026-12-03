@@ -15,7 +15,6 @@ class OptionChoices:
     @classmethod
     def get_options(cls):
         return {
-            'countries': [("CA", 'Canada'), ('NG', 'Nigeria'), ('US', 'United States')],
             'categories': [('GIC', 'GIC'), ('FD', 'Fixed Deposit'), ('TB', 'Treasury Bills'), ('CP', 'Commercial Paper')],
             'stock_type': [('Scotia', 'Scotia')]
         }
@@ -39,8 +38,6 @@ class SavingForm(forms.ModelForm):
 
     holder = forms.CharField(widget=DatalistWidget(), label='Holder')
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries']))
     category = forms.CharField(widget=forms.Select(
         choices=OptionChoices.get_options()['categories']))
 
@@ -63,8 +60,6 @@ class SavingForm(forms.ModelForm):
 class SavingFormUpdate(forms.ModelForm):
     holder = forms.CharField(widget=forms.Select(choices=()), label='Select Holder', required=False)
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
     category = forms.CharField(widget=forms.Select(
         choices=OptionChoices.get_options()['categories'])) #
     
@@ -143,8 +138,6 @@ class InvestmentCreateForm(forms.ModelForm):
     start_date = forms.DateField(
         widget=forms.DateInput(attrs={'type': 'date'}))
 
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options().get('countries'))) # OptionChoices.get_options().networth_options['countries']
 
     category = forms.CharField(widget=forms.Select(
         choices=OptionChoices.get_options().get('categories'))) # OptionChoices.get_options().networth_options['categories']
@@ -181,8 +174,6 @@ class InvestmentUpdateForm(forms.ModelForm):
     start_date = forms.DateField(
         widget=forms.DateInput(attrs={'type': 'date'}))
     
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options().get('countries'))) # OptionChoices.get_options().networth_options['countries']
     
     category = forms.CharField(widget=forms.Select(
         choices=OptionChoices.get_options().get('categories'))) # OptionChoices.get_options().networth_options['categories']
@@ -251,8 +242,6 @@ class StockCreateForm(forms.ModelForm):
 
     date_bought = forms.DateField(
         label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options().get('countries'))) #
     stock_type = forms.CharField(
         widget=forms.Select(choices=OptionChoices.get_options().get('stock_type')))#
 
@@ -288,8 +277,6 @@ class StockUpdateForm(forms.ModelForm):
     holder = forms.ChoiceField(widget=forms.Select(
         choices=[(None, 'List is empty')])) #
     # date_bought = forms.DateField(label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
     stock_type = forms.CharField(
         widget=forms.Select(choices=OptionChoices.get_options()['stock_type'])) #
     
@@ -309,8 +296,6 @@ class StockUpdateForm(forms.ModelForm):
 class BusinessCreateForm(forms.ModelForm):
     # holder = forms.ChoiceField(choices=())
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
 
     class Meta:
         model = Business
@@ -342,8 +327,6 @@ class BusinessCreateForm(forms.ModelForm):
 
 class FixedAssetCreateForm(forms.ModelForm):
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #O
 
     class Meta:
         model = FixedAsset
@@ -368,8 +351,6 @@ class FixedAssetCreateForm(forms.ModelForm):
 
 class FixedAssetUpdateForm(forms.ModelForm):
     # date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
 
     class Meta:
         model = FixedAsset
@@ -416,8 +397,6 @@ class BusinessUpdateForm(forms.ModelForm):
 
     name = forms.CharField(max_length=50)
     # date_bought = forms.DateField(label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
     
     class Meta:
         model = Stock
@@ -512,8 +491,6 @@ class BorrowedFundForm(forms.ModelForm):
     terminal_date = forms.DateTimeField(widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
                                initial=timezone.now() + timezone.timedelta(days=365),
                                help_text=' default is 1 year from today')
-    host_country = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['countries'])) #
     
     class Meta:
         model = BorrowedFund

@@ -3,6 +3,7 @@ from django.contrib import messages
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
+from ..locations import LocationChoicesMixin
 from ..forms import BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, ReCapitalizeForm
 from ..models import Saving, Business, FinancialData
 from ..tools import get_assets_liabilities, get_value
@@ -30,7 +31,7 @@ class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         return context
 
 
-class BusinessCreateView(LoginRequiredMixin, FormView):
+class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
     success_url = reverse_lazy('networth-home')
     form_class = BusinessCreateForm
     template_name = 'networth/business_form.html'
@@ -63,7 +64,7 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
     model = Business
 
 
-class BusinessUpdateView(LoginRequiredMixin, UpdateView):
+class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Business
     success_url = reverse_lazy('networth-home')
     form_class = BusinessUpdateForm

@@ -3,6 +3,7 @@ from django.contrib import messages
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView, RedirectView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
+from ..locations import LocationChoicesMixin
 from ..forms import FixedAssetCreateForm, FixedAssetUpdateForm, FixedAssetRentForm, FixedAssetCollectRentForm
 from ..models import Saving, FixedAsset, Rent, FinancialData
 from ..tools import get_assets_liabilities, get_value
@@ -30,7 +31,7 @@ class FixedAssetListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         return context
 
 
-class FixedAssetCreateView(LoginRequiredMixin, FormView):
+class FixedAssetCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
     success_url = reverse_lazy('networth-home')
     form_class = FixedAssetCreateForm
     template_name = 'networth/fixed_asset_form.html'
@@ -61,7 +62,7 @@ class FixedAssetDetailView(LoginRequiredMixin, DetailView):
         return context
 
 
-class FixedAssetUpdateView(LoginRequiredMixin, UpdateView):
+class FixedAssetUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = FixedAsset
     template_name = 'networth/fixed_asset_form.html'
     form_class = FixedAssetUpdateForm

@@ -133,6 +133,38 @@
     font-size: 13px;
     margin-bottom: 20px;
   }
+  .alert-error {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 4px;
+    padding: 10px 16px;
+    color: #dc2626;
+    font-size: 13px;
+    margin-bottom: 20px;
+  }
+
+  /* ── Locations ──────────────────────────────────────────────────────────── */
+  .location-list { list-style: none; padding: 0; margin: 0 0 18px; }
+  .location-list li {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px;
+  }
+  .location-list li:last-child { border-bottom: none; }
+  .location-code {
+    display: inline-block; min-width: 34px; text-align: center;
+    background: #f0f4ff; border: 1px solid #c7d4f0; border-radius: 4px;
+    font-size: 12px; font-weight: 700; color: var(--accent); margin-right: 10px;
+  }
+  .btn-remove {
+    background: none; border: none; color: #dc2626; font-size: 13px; cursor: pointer;
+  }
+  .location-add { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+  .location-add .field-group { margin: 0; }
+  .location-add .code-input { width: 80px; text-transform: uppercase; }
+  .btn-add {
+    background: var(--accent); color: #fff; border: none; border-radius: 4px;
+    padding: 8px 18px; font-size: 14px; cursor: pointer; font-weight: 600;
+  }
 </style>
 {% endblock %}
 
@@ -162,7 +194,11 @@
 
   {% if messages %}
     {% for msg in messages %}
-    <div class="alert-success"><i class="fa fa-check-circle"></i> {{ msg }}</div>
+      {% if msg.level_tag == 'error' %}
+      <div class="alert-error"><i class="fa fa-exclamation-circle"></i> {{ msg }}</div>
+      {% else %}
+      <div class="alert-success"><i class="fa fa-check-circle"></i> {{ msg }}</div>
+      {% endif %}
     {% endfor %}
   {% endif %}
 
@@ -240,6 +276,52 @@
       <a href="{% url 'networth-forecast' %}" class="text-muted small">Back to Forecast</a>
     </div>
   </form>
+
+  <!-- ── Locations (where assets are held; separate from currency) ─────────── -->
+  <div class="pref-card" style="margin-top:28px;">
+    <div class="pref-card-header"><i class="fa fa-globe-africa"></i> &nbsp;Locations</div>
+    <div class="pref-card-body">
+      <p class="field-hint" style="font-size:13px;color:var(--text-main);margin-bottom:16px;">
+        The places where you hold assets. They are the choices in the Location field of the
+        savings, investment, stock, business, fixed asset and liability forms.
+        A location is not a currency: an asset in any location can be in any currency.
+      </p>
+
+      <ul class="location-list">
+        {% for loc in pref.locations %}
+        <li>
+          <span><span class="location-code">{{ loc.code }}</span>{{ loc.name }}</span>
+          <form method="post" style="margin:0;"
+                onsubmit="return confirm('Remove {{ loc.name|escapejs }} from your locations? Assets already in it stay unchanged.');">
+            {% csrf_token %}
+            <input type="hidden" name="location_action" value="remove">
+            <input type="hidden" name="code" value="{{ loc.code }}">
+            <button type="submit" class="btn-remove" title="Remove {{ loc.name }}">
+              <i class="fa fa-times"></i> Remove
+            </button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+
+      <form method="post" class="location-add">
+        {% csrf_token %}
+        <input type="hidden" name="location_action" value="add">
+        <div class="field-group">
+          <label for="loc-code">Code</label>
+          <input id="loc-code" name="code" class="form-control code-input" maxlength="2"
+                 pattern="[A-Za-z]{2}" placeholder="GH" required>
+        </div>
+        <div class="field-group" style="flex:1;min-width:160px;">
+          <label for="loc-name">Name</label>
+          <input id="loc-name" name="name" class="form-control" maxlength="50"
+                 placeholder="Ghana" required>
+        </div>
+        <button type="submit" class="btn-add"><i class="fa fa-plus"></i> Add location</button>
+      </form>
+      <div class="field-hint">Use the 2-letter country code (ISO), e.g. GH for Ghana.</div>
+    </div>
+  </div>
 
   <!-- ── Holders (read-only, auto-managed) ─────────────────────────────────── -->
   <div class="pref-card" style="margin-top:28px;">

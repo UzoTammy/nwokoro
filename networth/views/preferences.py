@@ -1,10 +1,12 @@
 from django.urls import reverse_lazy
 from django.contrib import messages
+from django.shortcuts import redirect
 from django.views.generic import UpdateView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from account.models import Preference
 from ..forms import NetworthPreferenceForm
+from ..locations import add_location, remove_location
 
 
 class NetworthPreferenceView(LoginRequiredMixin, UserPassesTestMixin, UpdateView):
@@ -24,6 +26,25 @@ class NetworthPreferenceView(LoginRequiredMixin, UserPassesTestMixin, UpdateView
         context = super().get_context_data(**kwargs)
         context['pref'] = self.get_object()
         return context
+
+    def post(self, request, *args, **kwargs):
+        # The Locations card posts its own small forms; everything else is the main form.
+        action = request.POST.get('location_action')
+        if action == 'add':
+            error = add_location(request.user, request.POST.get('code'), request.POST.get('name'))
+            self._report(error, 'Location added.')
+            return redirect('networth-preference')
+        if action == 'remove':
+            error = remove_location(request.user, request.POST.get('code'))
+            self._report(error, 'Location removed. Assets already in it are unchanged.')
+            return redirect('networth-preference')
+        return super().post(request, *args, **kwargs)
+
+    def _report(self, error, success):
+        if error:
+            messages.error(self.request, error)
+        else:
+            messages.success(self.request, success)
 
     def form_valid(self, form):
         messages.success(self.request, 'Preferences saved.')

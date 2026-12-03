@@ -3,6 +3,7 @@ from django.contrib import messages
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
+from ..locations import LocationChoicesMixin
 from ..forms import BorrowedFundForm, LiabilityRepayForm
 from ..models import BorrowedFund, FinancialData
 from ..tools import get_assets_liabilities, get_value
@@ -35,7 +36,7 @@ class LiabilityDetailView(LoginRequiredMixin, DetailView):
     template_name = 'networth/liability_detail.html'
 
 
-class LiabilityUpdateView(LoginRequiredMixin, UpdateView):
+class LiabilityUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = BorrowedFund
     template_name = 'networth/borrow_form.html'
     form_class = BorrowedFundForm

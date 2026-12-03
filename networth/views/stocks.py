@@ -3,6 +3,7 @@ from django.contrib import messages
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
+from ..locations import LocationChoicesMixin
 from ..forms import StockCreateForm, StockUpdateForm
 from ..models import Saving, Stock, FinancialData
 from ..tools import get_assets_liabilities, get_value
@@ -30,7 +31,7 @@ class StockListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         return context
 
 
-class StockCreateView(LoginRequiredMixin, FormView):
+class StockCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
     form_class = StockCreateForm
     template_name = 'networth/stock_form.html'
     success_url = reverse_lazy('networth-home')
@@ -60,7 +61,7 @@ class StockDetailView(LoginRequiredMixin, DetailView):
     model = Stock
 
 
-class StockUpdateView(LoginRequiredMixin, UpdateView):
+class StockUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Stock
     success_url = reverse_lazy('networth-home')
     form_class = StockUpdateForm

@@ -6,6 +6,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from djmoney.models.fields import Money
 
+from ..locations import LocationChoicesMixin
 from ..forms import SavingForm, SavingFormUpdate, ConversionForm, SavingsCounterTransferForm
 from ..models import Saving, FinancialData, SavingsTransaction
 from ..tools import get_assets_liabilities, exchange_rate
@@ -61,7 +62,7 @@ class SavingListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         return context
 
 
-class SavingCreateView(LoginRequiredMixin, CreateView):
+class SavingCreateView(LocationChoicesMixin, LoginRequiredMixin, CreateView):
     model = Saving
     form_class = SavingForm
     success_url = reverse_lazy('networth-home')
@@ -85,7 +86,7 @@ class SavingDetailView(LoginRequiredMixin, DetailView):
         return context
 
 
-class SavingUpdateView(LoginRequiredMixin, UpdateView):
+class SavingUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Saving
     success_url = reverse_lazy('networth-home')
     form_class = SavingFormUpdate
