@@ -27,7 +27,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECRET_KEY = 'django-insecure-26)67csq^wnje343pis0^5w7sr3j@va-#kmofiuoamoyk&40m6'
 
 SECRET_KEY=os.getenv('SECRET_KEY')
-api_key = os.getenv('EXCHANGE_API_KEY')
+# Open Exchange Rates app_id, used by networth.tasks.fetch_exchange_rate. Never hardcode it.
+EXCHANGE_API_KEY = os.getenv('EXCHANGE_API_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True if os.getenv('DEBUG_VALUE') == 'True' else False

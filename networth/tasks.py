@@ -19,7 +19,10 @@ def fetch_exchange_rate():
     """
     Task to fetch exchange rates and save them to the database.
     """
-    api_key = '554c0da083584606b4e7cf01b1994576'  # Replace with your actual API key
+    api_key = settings.EXCHANGE_API_KEY
+    if not api_key:
+        print("EXCHANGE_API_KEY is not set; skipping exchange-rate fetch")
+        return
 
     url = 'https://openexchangerates.org/api/latest.json'
     # Specify the currencies to fetch
