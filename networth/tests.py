@@ -231,3 +231,46 @@ class BusinessLiquidationTest(TestCase):
         self.assertRedirects(self.client.get(self.url), detail)
         self.saving.refresh_from_db()
         self.assertEqual(self.saving.value, Money(6000, 'CAD'))     # paid out once only
+
+
+class BusinessUpdateTest(TestCase):
+    """The update page edits a business's details but never its capital (#29)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA',
+                                                date=datetime.date(2024, 1, 15))
+        self.url = reverse('networth-business-update', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def test_form_offers_details_only(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        form = response.context['form']
+        self.assertEqual(list(form.fields), ['name', 'description', 'host_country', 'date'])
+        self.assertContains(response, 'value="2024-01-15"')   # date widget shows the current start date
+
+    def test_saving_updates_details_and_leaves_capital_alone(self):
+        response = self.client.post(self.url, {
+            'name': 'Renamed Biz', 'description': 'Bakery', 'host_country': 'NG', 'date': '2024-02-01',
+            'shares': 999, 'unit_cost_0': '1', 'unit_cost_1': 'CAD',   # ignored: not on the form
+        })
+        self.assertRedirects(response, reverse('networth-business-detail', args=[self.business.pk]))
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.name, 'Renamed Biz')
+        self.assertEqual(self.business.description, 'Bakery')
+        self.assertEqual(self.business.host_country, 'NG')
+        self.assertEqual(self.business.date, datetime.date(2024, 2, 1))
+        self.assertEqual(self.business.capital(), Money(1000, 'CAD'))
+
+    def test_location_must_be_one_of_the_users_locations(self):
+        response = self.client.post(self.url, {'name': 'Owner Biz', 'host_country': 'ZZ', 'date': '2024-01-15'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('host_country', response.context['form'].errors)
+
+    def test_description_is_optional(self):
+        response = self.client.post(self.url, {'name': 'Owner Biz', 'description': '', 'host_country': 'CA',
+                                               'date': '2024-01-15'})
+        self.assertEqual(response.status_code, 302)

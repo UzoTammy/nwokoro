@@ -391,13 +391,18 @@ class FixedAssetCollectRentForm(forms.Form):
             
 
 class BusinessUpdateForm(forms.ModelForm):
+    """Edit a business's details. Capital (shares and unit cost) is left out on purpose:
+    it only changes through actions that write to the ledger."""
 
-    name = forms.CharField(max_length=50)
-    # date_bought = forms.DateField(label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    
     class Meta:
-        model = Stock
-        fields = ['name', 'host_country', 'stock_type', 'unit_cost']
+        model = Business
+        fields = ['name', 'description', 'host_country', 'date']
+        labels = {'date': 'Start date'}
+        widgets = {'date': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['description'].required = False
 
 # class BusinessPlowBackForm(forms.Form):
 #     profit = forms.DecimalField(max_digits=12, decimal_places=2)

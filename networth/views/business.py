@@ -91,11 +91,22 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
 
 class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Business
-    success_url = reverse_lazy('networth-home')
     form_class = BusinessUpdateForm
 
     def get_queryset(self):
         return Business.objects.filter(owner=self.request.user)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Update Business'
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.object.pk})
+
+    def form_valid(self, form):
+        messages.success(self.request, f'{form.instance.name} updated.')
+        return super().form_valid(form)
 
 
 class BusinessLiquidateView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
