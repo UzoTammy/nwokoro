@@ -13,7 +13,7 @@ from django_weasyprint import WeasyTemplateResponseMixin
 from ..models import FinancialData, RewardFund
 from ..plots import bar_chart, donut_chart
 from ..tools import (
-    investments_by_holder, ytd_roi, networth_by_currency, currency_list,
+    ytd_roi, networth_by_currency, currency_list,
     exchange_rate, AggregatedAsset, set_roi,
 )
 from .dashboard import get_target
@@ -102,15 +102,6 @@ class AnnualReportView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         context['prev_year'] = str(current_year - 1) if (current_year - 1) in available_years else None
         context['next_year'] = str(current_year + 1) if (current_year + 1) in available_years else None
 
-        return context
-
-
-class InstitutionReportView(LoginRequiredMixin, TemplateView):
-    template_name = 'networth/institution.html'
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['institutions'] = investments_by_holder(self.request.user)
         return context
 
 

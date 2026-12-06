@@ -1,79 +1,124 @@
 {% extends 'core/base.html' %}
 
 {% block content %}
-
 <nav class="navbar navbar-expand-lg navbar-dark bg-dark fixed-top">
+    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
+        aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+    </button>
     <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
         <div class="navbar-nav mr-auto">
-            <a class="nav-link" href="{% url 'investment-list' %}" title="Back to investments">
-                <i class="fas fa-chevron-left text-muted"></i> Investment
-            </a>
+            <a class="nav-link" href="{% url 'savings-list' %}"><i class="fas fa-piggy-bank"></i> Savings</a>
+            <a class="nav-link" href="{% url 'investment-list' %}"><i class="fas fa-chart-line"></i> Investments</a>
+            <a class="nav-link" href="{% url 'stock-list' %}"><i class="fas fa-chart-bar"></i> Stocks</a>
         </div>
         <div class="navbar-nav">
-            <a class="nav-link" href="{% url 'networth-home' %}" title="Back to home">
-                <i class="fas fa-times-circle text-danger"></i>
-            </a>
+            <a class="nav-link" href="{% url 'networth-home' %}" title="Back to home"><i class="fas fa-times-circle text-danger"></i></a>
         </div>
     </div>
 </nav>
 
-<div class="container mt-5 font-weight-lighter">
+<div class="container mt-5">
     <div class="row mt-1">
         <div class="col">
-            <h1 class="font-weight-lighter">Holders</h1>
+            <h1 class="font-weight-lighter">By Institution</h1>
+            <p class="text-muted mb-0">Where your savings, open investments and stocks are held.</p>
         </div>
     </div>
 
     {% if institutions %}
-    <div class="row mt-4">
-        <div class="col">
-            {% for holders_data in institutions %}
-            {% for key, value in holders_data.items %}
-            <div class="card mb-4">
-                <table class="table mb-0">
-                    <thead>
-                        <tr>
-                            <th class="text-danger">{{key}}</th>
-                            <th class="text-right text-danger" colspan="3">
-                                {% for total in value.native_totals %}{{total}} {% endfor %}
-                            </th>
-                        </tr>
-                        <tr class="text-muted small">
-                            <th>Principal</th>
-                            <th class="text-right">Value (USD)</th>
-                            <th class="text-right">Maturity</th>
-                            <th class="text-right">ROI (USD)</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for record in value.investments %}
-                        <tr>
-                            <td>{{record.value}}</td>
-                            <td class="text-right">{{record.value_in_usd}}</td>
-                            <td class="text-right">{{record.maturity}}</td>
-                            <td class="text-right">{{record.roi_in_usd}}</td>
-                        </tr>
-                        {% endfor %}
-                        <tr class="bg-light">
-                            <td>Total (USD)</td>
-                            <td class="text-right">{{value.value_total}}</td>
-                            <td></td>
-                            <td class="text-right">{{value.roi_total}}</td>
-                        </tr>
-                    </tbody>
-                </table>
+    <div class="row mt-3">
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Held in total</div>
+                <div class="h4 font-weight-light mb-0">{{total}}</div>
+            </div></div>
+        </div>
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Institutions</div>
+                <div class="h4 font-weight-light mb-0">{{institutions|length}}</div>
+            </div></div>
+        </div>
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Largest</div>
+                <div class="h4 font-weight-light mb-0">{{largest.name}}{% if largest.share is not None %} <small class="text-muted">{{largest.share}}%</small>{% endif %}</div>
+            </div></div>
+        </div>
+    </div>
+    <p class="small text-muted">In USD at today's rates. Investments count their principal and the interest earned so far; stocks their latest price.</p>
+
+    <div class="row mb-5">
+        <div class="col-lg-9 font-weight-lighter">
+            {% for inst in institutions %}
+            <div class="card mb-3" id="inst-{{forloop.counter}}">
+                <div class="card-header bg-white">
+                    <div class="d-flex align-items-baseline">
+                        <h5 class="mb-0 mr-auto">{{inst.name}}</h5>
+                        <span class="font-weight-bold">{{inst.usd}}</span>
+                    </div>
+                    {% if inst.share is not None %}
+                    <div class="progress mt-2" style="height: 6px;" title="{{inst.share}}% of the total">
+                        <div class="progress-bar bg-dark" role="progressbar" style="width: {{inst.share|stringformat:'f'}}%"
+                             aria-valuenow="{{inst.share}}" aria-valuemin="0" aria-valuemax="100"></div>
+                    </div>
+                    {% endif %}
+                    <div class="small text-muted mt-1">
+                        {% if inst.share is not None %}{{inst.share}}% of the total · {% endif %}
+                        {% for money in inst.native %}{{money}}{% if not forloop.last %} + {% endif %}{% endfor %}
+                        {% if inst.next_maturity %} · next maturity {{inst.next_maturity|date:"Y-m-d"}}{% endif %}
+                    </div>
+                    {% if inst.unpriced %}<div class="small text-warning">Some amounts have no exchange rate and are left out of the USD total.</div>{% endif %}
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead class="small text-muted">
+                            <tr>
+                                <th>Type</th>
+                                <th>Holding</th>
+                                <th class="text-center">Matures</th>
+                                <th class="text-right">Value</th>
+                                <th class="text-right">In USD</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in inst.items %}
+                            <tr>
+                                <td>{{item.kind}}</td>
+                                <td><a href="{{item.url}}">{{item.label}}</a></td>
+                                <td class="text-center">{{item.matures|date:"Y-m-d"|default:""}}</td>
+                                <td class="text-right text-nowrap">{{item.value}}</td>
+                                <td class="text-right text-nowrap">{% if item.usd is not None %}{{item.usd}}{% else %}—{% endif %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
             </div>
             {% endfor %}
-            {% endfor %}
+        </div>
+
+        <div class="col-lg-3 font-weight-lighter">
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item list-group-item-primary text-center">Institutions</li>
+                {% for inst in institutions %}
+                <a class="list-group-item list-group-item-action small" href="#inst-{{forloop.counter}}">
+                    {{inst.name}}<span class="float-right">{% if inst.share is not None %}{{inst.share}}%{% endif %}</span>
+                </a>
+                {% endfor %}
+            </ul>
+            <h6 class="mt-3">By type</h6>
+            <ul class="list-group list-group-flush small">
+                {% for kind, usd in type_totals %}
+                <li class="list-group-item">{{kind}}<span class="float-right">{{usd}}</span></li>
+                {% endfor %}
+                <li class="list-group-item font-weight-bold">Total<span class="float-right">{{total}}</span></li>
+            </ul>
         </div>
     </div>
     {% else %}
-    <div class="row mt-4">
-        <div class="col">
-            <p class="text-muted font-italic">No institutional report available.</p>
-        </div>
-    </div>
+    <p class="font-italic mt-3">Nothing held yet. Open a <a href="{% url 'networth-saving-create' %}">savings account</a> to start.</p>
     {% endif %}
 </div>
-
 {% endblock %}

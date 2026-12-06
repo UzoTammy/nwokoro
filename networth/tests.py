@@ -2139,3 +2139,39 @@ class TransactionListTest(SavingsTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse('networth-investment-detail', args=[self.inv.pk]))
         self.assertNotContains(response, 'Theirs')
+
+
+class InstitutionReportTest(SavingsTestBase):
+    """By institution: savings, open investments and stocks per institution, in USD, largest first."""
+
+    def setUp(self):
+        super().setUp()
+        Investment.objects.create(owner=self.owner, holder=' scotia ', principal=Money(400, 'CAD'), rate=5,
+                                  start_date=timezone.localdate(), duration=90, host_country='CA')
+        Investment.objects.create(owner=self.owner, holder='Scotia', principal=Money(999, 'CAD'), rate=5,
+                                  start_date=timezone.localdate(), duration=90, host_country='CA', is_active=False)
+        Stock.objects.create(owner=self.owner, holder='Wealthsimple', units=10, unit_cost=Money(10, 'CAD'),
+                             unit_price=Money(14, 'CAD'), host_country='CA')
+        Stock.objects.create(owner=self.owner, holder='Wealthsimple', units=5, unit_cost=Money(1, 'CAD'),
+                             unit_price=Money(1, 'CAD'), host_country='CA', date_sold=timezone.now())
+        self.context = self.client.get(reverse('institution-report')).context
+
+    def by_name(self):
+        return {inst['name']: inst for inst in self.context['institutions']}
+
+    def test_groups_holdings_per_institution(self):
+        institutions = self.by_name()
+        self.assertEqual(sorted(institutions), ['GTB', 'RBC', 'Scotia', 'Wealthsimple'])
+        scotia = institutions['Scotia']
+        self.assertEqual([i['kind'] for i in scotia['items']], ['Savings', 'Investments'])
+        self.assertEqual(scotia['types'][0], ('Savings', Money(Decimal(1000) / Decimal('1.4'), 'USD')))
+        self.assertIsNotNone(scotia['next_maturity'])
+        self.assertEqual(institutions['Wealthsimple']['usd'], Money(100, 'USD'))
+        self.assertNotIn('Theirs', institutions)
+
+    def test_largest_first_with_shares(self):
+        institutions = self.context['institutions']
+        self.assertEqual(institutions[0]['name'], 'Scotia')
+        self.assertEqual(self.context['largest']['name'], 'Scotia')
+        self.assertEqual(sum(i['usd'] for i in institutions), self.context['total'])
+        self.assertAlmostEqual(float(sum(i['share'] for i in institutions)), 100, delta=0.3)

@@ -34,8 +34,9 @@ from .external_funds import (
     FundFlowView, RewardFundView, InjectFundView, RewardFundListView,
 )
 from .reports import (
-    AnnualReportView, InstitutionReportView, PDFNetworthReport, email_report_preview,
+    AnnualReportView, PDFNetworthReport, email_report_preview,
 )
+from .institutions import InstitutionReportView
 from .forecast import (
     ForecastView, ForecastPDFView, ForecastEmailView,
 )

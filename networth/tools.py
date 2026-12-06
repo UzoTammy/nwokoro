@@ -587,44 +587,16 @@ def current_year_roi(owner):
                 data.append({'month': calendar.month_name[i], 'amount': total})
     return data
 
-def investments_by_holder(owner):
-    stack = list()
-    active_investments = Investment.objects.filter(is_active=True).filter(owner=owner)
-    holders = active_investments.values_list('holder', flat=True).distinct()
+def usd_rates():
+    """Units of each currency per USD, read once per page."""
+    return {r.target_currency: Decimal(str(r.rate)) for r in ExchangeRate.objects.all()}
 
-    for holder in holders:
-        qs = active_investments.filter(holder=holder)
-        exch = ExchangeRate.objects.all()
-        store = []
-        value_total = roi_total = Money(0, 'USD')
-        native_totals = {}
 
-        for obj in qs:
-            rate = exch.get(target_currency=obj.principal.currency).rate
-            value_in_usd = float(obj.principal.amount) / rate
-            roi_in_usd = float(obj.roi().amount) / rate
-            store.append({
-                'value': obj.principal,
-                'value_in_usd': Money(value_in_usd, 'USD'),
-                'maturity': obj.maturity(),
-                'roi_in_usd': Money(roi_in_usd, 'USD'),
-            })
-            value_total += Money(value_in_usd, 'USD')
-            roi_total += Money(roi_in_usd, 'USD')
+def to_usd(money, rates):
+    """`money` in USD at `rates` (from usd_rates), or None when its currency has no rate."""
+    rate = rates.get(str(money.currency))
+    return Money(money.amount / rate, 'USD') if rate else None
 
-            currency = str(obj.principal.currency)
-            if currency in native_totals:
-                native_totals[currency] += obj.principal
-            else:
-                native_totals[currency] = obj.principal
-
-        stack.append({holder: {
-            'investments': store,
-            'value_total': value_total,
-            'roi_total': roi_total,
-            'native_totals': list(native_totals.values()),
-        }})
-    return stack
 
 def networth_ratio(owner, country, currency, base_currency='USD'):
     """

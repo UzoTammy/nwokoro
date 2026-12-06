@@ -1,5 +1,3 @@
-from decimal import Decimal
-
 from django.db import transaction as db_transaction
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -11,20 +9,11 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from djmoney.models.fields import Money
 
 from ..forms import RewardFundForm, InjectFundForm
-from ..models import Saving, RewardFund, InjectFund, FinancialData, ExchangeRate
+from ..models import Saving, RewardFund, InjectFund, FinancialData
+from ..tools import usd_rates, to_usd
 
 
 FLOW_SHOW = ('all', 'in', 'out')
-
-
-def usd_rates():
-    """Units of each currency per USD, read once per page."""
-    return {r.target_currency: Decimal(str(r.rate)) for r in ExchangeRate.objects.all()}
-
-
-def to_usd(money, rates):
-    rate = rates.get(str(money.currency))
-    return Money(money.amount / rate, 'USD') if rate else None
 
 
 class FundFlowView(LoginRequiredMixin, TemplateView):
