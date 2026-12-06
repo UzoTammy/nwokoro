@@ -30,7 +30,7 @@ from .liabilities import (
     LiabilityBorrowMoreView, LiabilityChargeView, LiabilityForgiveView, LiabilityReverseView,
 )
 from .external_funds import (
-    ExternalFundHome, RewardFundView, InjectFundView, RewardFundListView,
+    FundFlowView, RewardFundView, InjectFundView, RewardFundListView,
 )
 from .reports import (
     AnnualReportView, InstitutionReportView, PDFNetworthReport, email_report_preview,

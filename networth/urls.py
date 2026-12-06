@@ -13,7 +13,7 @@ from .views import (
     FixedAssetListView, FixedAssetCreateView, FixedAssetDetailView, FixedAssetUpdateView,FixedAssetRentView,
     FixedAssetCollectRentView, FixedAssetStopRentView, FixedAssetRestoreRentView, FixedAssetUpdateRentView,
     FixedAssetRevalueView, FixedAssetImproveView, FixedAssetExpenseView, FixedAssetSellView, FixedAssetReverseView,
-    ExternalFundHome, RewardFundView, RewardFundListView, InjectFundView, SavingsCounterTransferView, InstitutionReportView,
+    FundFlowView, RewardFundView, RewardFundListView, InjectFundView, SavingsCounterTransferView, InstitutionReportView,
                     PDFNetworthReport,
      LiabilityListView, LiabilityCreateView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
      LiabilityBorrowMoreView, LiabilityChargeView, LiabilityForgiveView, LiabilityReverseView,
@@ -144,7 +144,7 @@ urlpatterns = [
          name='networth-liability-reverse'),
 
 
-    path('external-fund/home/', ExternalFundHome.as_view(),
+    path('external-fund/home/', FundFlowView.as_view(),
          name='networth-external-fund-home'),
 
     path('reward/list/', RewardFundListView.as_view(),

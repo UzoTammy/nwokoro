@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Investment, Rent, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, InjectFund, Investment, Rent, RewardFund, Saving,
                      SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -2025,3 +2025,61 @@ class FixRolloverEarningsTest(InvestmentTestBase):
         out = StringIO()
         call_command('fix_rollover_earnings', '--fix', stdout=out)          # nothing left to do
         self.assertIn('No old rollovers', out.getvalue())
+
+
+class FundFlowTest(SavingsTestBase):
+    """Fund Flow: a year's money in and out, by currency and in USD, and the account actions."""
+
+    def move(self, name, account, amount, back=True, minutes_ago=0, **data):
+        url = reverse(name, args=[account.pk]) + ('?back=flow' if back else '')
+        when = timezone.localtime() - datetime.timedelta(minutes=minutes_ago)
+        return self.client.post(url, {'amount_0': amount, 'amount_1': str(account.value.currency),
+                                      'date': when.strftime('%Y-%m-%dT%H:%M'), **data})
+
+    def test_year_totals_by_currency_and_in_usd(self):
+        self.move('networth-inject-fund', self.cad, '280', minutes_ago=2, description='Salary')
+        self.move('networth-reward-fund', self.cad, '140', minutes_ago=1, description='Dinner')
+        self.move('networth-inject-fund', self.ngn, '150000')
+        context = self.client.get(reverse('networth-external-fund-home')).context
+        by_currency = dict(context['by_currency'])
+        self.assertEqual(by_currency['CAD'], {'in': Money(280, 'CAD'), 'out': Money(140, 'CAD'),
+                                              'net': Money(140, 'CAD')})
+        self.assertEqual(context['usd']['in'], Money(300, 'USD'))
+        self.assertEqual(context['usd']['out'], Money(100, 'USD'))
+        self.assertEqual(context['usd']['net'], Money(200, 'USD'))
+        self.assertEqual([e['description'] for e in context['entries']], ['', 'Dinner', 'Salary'])
+        cad = next(a for a in context['accounts'] if a.pk == self.cad.pk)
+        self.assertEqual(cad.flow, {'in': Money(280, 'CAD'), 'out': Money(140, 'CAD')})
+
+    def test_history_filter_and_other_years(self):
+        self.move('networth-inject-fund', self.cad, '10')
+        self.move('networth-reward-fund', self.cad, '5')
+        RewardFund.objects.create(owner=self.owner, savings_account=self.cad, amount=Money(7, 'CAD'),
+                                  date=timezone.make_aware(datetime.datetime(2024, 3, 1)))
+        url = reverse('networth-external-fund-home')
+        out = self.client.get(url + '?show=out').context['entries']
+        self.assertEqual([(e['kind'], e['amount']) for e in out], [('out', Money(5, 'CAD'))])
+        old = self.client.get(url + '?year=2024').context
+        self.assertEqual(old['year'], 2024)
+        self.assertIn(2024, old['years'])
+        self.assertEqual([e['amount'] for e in old['entries']], [Money(7, 'CAD')])
+        self.assertEqual(self.client.get(url + '?year=1999').context['year'], timezone.localdate().year)
+
+    def test_only_own_money_is_counted(self):
+        InjectFund.objects.create(owner=self.other, savings_account=self.theirs, amount=Money(999, 'CAD'))
+        context = self.client.get(reverse('networth-external-fund-home')).context
+        self.assertEqual(context['entries'], [])
+        self.assertEqual(context['usd']['in'], Money(0, 'USD'))
+
+    def test_actions_from_fund_flow_return_there(self):
+        flow = reverse('networth-external-fund-home')
+        self.assertRedirects(self.move('networth-inject-fund', self.cad, '10'), flow)
+        self.assertRedirects(self.move('networth-reward-fund', self.cad, '10'), flow)
+        response = self.client.get(reverse('networth-inject-fund', args=[self.cad.pk]) + '?back=flow')
+        self.assertEqual(response.context['cancel_url'], flow)
+        self.assertRedirects(self.move('networth-inject-fund', self.cad, '10', back=False),
+                             reverse('networth-saving-detail', args=[self.cad.pk]))
+
+    def test_rewards_page_shows_take_outs(self):
+        self.assertRedirects(self.client.get(reverse('reward-list')),
+                             reverse('networth-external-fund-home') + '?show=out')

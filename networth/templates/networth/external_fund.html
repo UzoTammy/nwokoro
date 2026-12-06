@@ -1,142 +1,167 @@
 {% extends 'core/base.html' %}
 
-{% block head %}
-<style>
-  .action-card, .account-card {
-    cursor: pointer;
-    transition: border-color 0.15s, box-shadow 0.15s;
-  }
-  .action-card:hover, .account-card:hover {
-    box-shadow: 0 2px 8px rgba(0,0,0,0.12);
-  }
-  .action-card.selected, .account-card.selected {
-    border-color: #33548a;
-    box-shadow: 0 0 0 2px rgba(51,84,138,0.2);
-  }
-</style>
-{% endblock %}
-
 {% block content %}
-
 <nav class="navbar navbar-expand-lg navbar-dark bg-dark fixed-top">
-  <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
-    aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
-    <span class="navbar-toggler-icon"></span>
-  </button>
-  <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
-    <div class="navbar-nav mr-auto"></div>
-    <div class="navbar-nav">
-      <a class="nav-link" href="{% url 'savings-list' %}" title="Back to savings"><i class="fas fa-times-circle text-danger"></i></a>
+    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
+        aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
+        <div class="navbar-nav mr-auto">
+            <a class="nav-link" href="{% url 'savings-list' %}"><i class="fas fa-piggy-bank"></i> Savings</a>
+            <a class="nav-link" href="{% url 'liability-list' %}"><i class="fas fa-hand-holding-usd"></i> Loans</a>
+            <a class="nav-link" href="{% url 'transaction-list' %}"><i class="fas fa-list"></i> All transactions</a>
+        </div>
+        <div class="navbar-nav">
+            <a class="nav-link" href="{% url 'networth-home' %}" title="Back to home"><i class="fas fa-times-circle text-danger"></i></a>
+        </div>
     </div>
-  </div>
 </nav>
 
 <div class="container mt-5">
-
-  <div class="row mt-1">
-    <div class="col">
-      <h1 class="font-weight-lighter">Fund Flow</h1>
-      <p class="text-muted">Move capital between your portfolio and the outside world. Choose an action and the account it affects.</p>
+    <div class="row mt-1 align-items-center">
+        <div class="col">
+            <h1 class="font-weight-lighter">Fund Flow</h1>
+            <p class="text-muted mb-0">Money that comes into your portfolio from outside, and money that leaves it.</p>
+        </div>
+        {% if years|length > 1 %}
+        <div class="col-auto">
+            <form method="get" class="form-inline">
+                {% if show != 'all' %}<input type="hidden" name="show" value="{{show}}">{% endif %}
+                <label class="mr-2 text-muted" for="flow-year">Year</label>
+                <select class="custom-select" id="flow-year" name="year" onchange="this.form.submit()">
+                    {% for y in years %}<option value="{{y}}"{% if y == year %} selected{% endif %}>{{y}}</option>{% endfor %}
+                </select>
+                <noscript><button class="btn btn-outline-dark ml-2" type="submit">Show</button></noscript>
+            </form>
+        </div>
+        {% endif %}
     </div>
-  </div>
-
-  <form action="" method="post">
-    {% csrf_token %}
 
     <div class="row mt-3">
-      <div class="col-md-4 mb-3">
-        <div class="card action-card h-100" id="card-reward" onclick="selectAction('inlineRadio1', this)">
-          <div class="card-body">
-            <div class="d-flex justify-content-between align-items-start mb-2">
-              <h5 class="card-title mb-0"><i class="fas fa-arrow-circle-down text-danger mr-1"></i> Reward</h5>
-              <input type="radio" name="radioAction" id="inlineRadio1" value="reward" aria-label="Reward">
-            </div>
-            <p class="card-text text-muted small">Withdraw funds from your networth. Reduces your portfolio value.</p>
-            <span class="badge badge-danger">Reduces networth</span>
-          </div>
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Added in {{year}}</div>
+                <div class="h4 font-weight-light text-success mb-0">{{usd.in}}</div>
+            </div></div>
         </div>
-      </div>
-      <div class="col-md-4 mb-3">
-        <div class="card action-card h-100" id="card-inject" onclick="selectAction('inlineRadio2', this)">
-          <div class="card-body">
-            <div class="d-flex justify-content-between align-items-start mb-2">
-              <h5 class="card-title mb-0"><i class="fas fa-arrow-circle-up text-success mr-1"></i> Inject</h5>
-              <input type="radio" name="radioAction" id="inlineRadio2" value="inject" aria-label="Inject">
-            </div>
-            <p class="card-text text-muted small">Add external funds to your networth. E.g. salary or income.</p>
-            <span class="badge badge-success">Grows networth</span>
-          </div>
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Taken out in {{year}}</div>
+                <div class="h4 font-weight-light text-danger mb-0">{{usd.out}}</div>
+                {% if share is not None %}<small class="text-muted">{{share}}% of what your net worth grew</small>{% endif %}
+            </div></div>
         </div>
-      </div>
-      <div class="col-md-4 mb-3">
-        <div class="card action-card h-100" id="card-borrow" onclick="selectAction('inlineRadio3', this)">
-          <div class="card-body">
-            <div class="d-flex justify-content-between align-items-start mb-2">
-              <h5 class="card-title mb-0"><i class="fas fa-hand-holding-usd text-info mr-1"></i> Borrow</h5>
-              <input type="radio" name="radioAction" id="inlineRadio3" value="borrow" aria-label="Borrow">
-            </div>
-            <p class="card-text text-muted small">Accept a loan. Adds to assets and liabilities equally — networth unchanged.</p>
-            <span class="badge badge-info">Networth neutral</span>
-          </div>
+        <div class="col-md-4 mb-2">
+            <div class="card h-100"><div class="card-body">
+                <div class="text-muted small">Net</div>
+                <div class="h4 font-weight-light mb-0 {% if usd.net.amount < 0 %}text-danger{% endif %}">{{usd.net}}</div>
+                {% if growth is not None %}<small class="text-muted">Net worth {% if growth.amount < 0 %}fell{% else %}grew{% endif %} {{growth}}{% if is_this_year %} so far{% endif %}</small>{% endif %}
+            </div></div>
         </div>
-      </div>
     </div>
+    <p class="small text-muted">Totals in USD at today's rates. Borrowing is not counted here: a loan adds to your assets and your liabilities equally.</p>
 
-    <div class="row mt-2">
-      <div class="col">
-        <p class="font-weight-light text-muted small mb-2">Which savings account will receive or provide the funds?</p>
-        <div class="row">
-          {% for object in object_list %}
-          <div class="col-md-4 mb-2">
-            <div class="card account-card" onclick="selectAccount('radioSaving{{object.pk}}', this)">
-              <div class="card-body py-2">
-                <div class="d-flex justify-content-between align-items-start">
-                  <div>
-                    <h6 class="mb-0">{{object.holder}}</h6>
-                    <small class="text-muted">{{object.host_country}}</small>
-                  </div>
-                  <div class="text-right">
-                    <div class="font-weight-light small">{{object.value}}</div>
-                    <input type="radio" name="radioSaving" id="radioSaving{{object.pk}}" value="{{object.pk}}" aria-label="{{object.holder}}" class="mt-1">
-                  </div>
+    <div class="row mb-3">
+        <div class="col-lg-9 font-weight-lighter">
+            <h4 class="font-weight-lighter">Accounts</h4>
+            {% if accounts %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Account</th>
+                            <th class="text-right">Balance</th>
+                            <th class="text-right">Added in {{year}}</th>
+                            <th class="text-right">Taken out</th>
+                            <th class="text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for account in accounts %}
+                        <tr>
+                            <td><a href="{% url 'networth-saving-detail' account.pk %}">{{account.holder}}</a>
+                                <small class="text-muted">{{account.category}} · {{account.host_country}}</small></td>
+                            <td class="text-right">{{account.value}}</td>
+                            <td class="text-right text-success">{% if account.flow.in.amount %}{{account.flow.in}}{% endif %}</td>
+                            <td class="text-right text-danger">{% if account.flow.out.amount %}{{account.flow.out}}{% endif %}</td>
+                            <td class="text-right text-nowrap">
+                                <a class="btn btn-sm btn-outline-success" href="{% url 'networth-inject-fund' account.pk %}?back=flow">Add</a>
+                                {% if account.value.amount > 0 %}
+                                <a class="btn btn-sm btn-outline-danger" href="{% url 'networth-reward-fund' account.pk %}?back=flow">Take out</a>
+                                {% endif %}
+                                <a class="btn btn-sm btn-outline-info" href="{% url 'networth-borrow-fund' account.pk %}">Borrow</a>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No savings accounts yet. <a href="{% url 'networth-saving-create' %}">Open one</a> to add money to.</p>
+            {% endif %}
+
+            <div class="d-flex align-items-center mt-4">
+                <h4 class="font-weight-lighter mb-0 mr-auto">History</h4>
+                <div class="btn-group btn-group-sm" role="group" aria-label="Show">
+                    <a class="btn {% if show == 'all' %}btn-dark{% else %}btn-outline-dark{% endif %}" href="?year={{year}}">All</a>
+                    <a class="btn {% if show == 'in' %}btn-dark{% else %}btn-outline-dark{% endif %}" href="?year={{year}}&show=in">Added</a>
+                    <a class="btn {% if show == 'out' %}btn-dark{% else %}btn-outline-dark{% endif %}" href="?year={{year}}&show=out">Taken out</a>
                 </div>
-              </div>
             </div>
-          </div>
-          {% endfor %}
+            {% if entries %}
+            <div class="table-responsive mt-2">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Account</th>
+                            <th>Description</th>
+                            <th class="text-right">Amount</th>
+                            <th class="text-right">In USD</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for e in entries %}
+                        <tr>
+                            <td class="text-nowrap">{{e.date|date:"Y-m-d"}}</td>
+                            <td><a href="{% url 'networth-saving-detail' e.account.pk %}">{{e.account.holder}}</a></td>
+                            <td>{{e.description|default:"—"}}</td>
+                            <td class="text-right text-nowrap {% if e.kind == 'in' %}text-success{% else %}text-danger{% endif %}">
+                                {% if e.kind == 'in' %}+{% else %}−{% endif %}{{e.amount}}</td>
+                            <td class="text-right text-nowrap">{% if e.usd is not None %}{{e.usd}}{% else %}—{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic mt-2">Nothing {% if show == 'in' %}added{% elif show == 'out' %}taken out{% else %}added or taken out{% endif %} in {{year}}.</p>
+            {% endif %}
         </div>
-      </div>
-    </div>
 
-    <div class="row mt-3 mb-5">
-      <div class="col text-right">
-        <button class="btn btn-primary" type="submit" id="proceedBtn" disabled>Proceed</button>
-      </div>
-    </div>
+        <div class="col-lg-3 font-weight-lighter">
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item list-group-item-primary text-center">{{year}} by currency</li>
+            </ul>
+            {% for currency, row in by_currency %}
+            <h6 class="mt-3">{{currency}}</h6>
+            <ul class="list-group list-group-flush small">
+                <li class="list-group-item">Added<span class="float-right text-success">{{row.in}}</span></li>
+                <li class="list-group-item">Taken out<span class="float-right text-danger">{{row.out}}</span></li>
+                <li class="list-group-item font-weight-bold">Net<span class="float-right">{{row.net}}</span></li>
+            </ul>
+            {% empty %}
+            <p class="small text-muted mt-2">No money moved in or out.</p>
+            {% endfor %}
 
-  </form>
+            <ul class="list-group list-group-flush small mt-3">
+                <li class="list-group-item list-group-item-light">What counts</li>
+                <li class="list-group-item"><span class="text-success">Add</span>: salary, gifts, any new money. It grows your net worth.</li>
+                <li class="list-group-item"><span class="text-danger">Take out</span>: spending or rewards. It leaves your net worth.</li>
+                <li class="list-group-item"><span class="text-info">Borrow</span>: a loan paid into the account, recorded under Loans.</li>
+            </ul>
+        </div>
+    </div>
 </div>
-
-<script>
-  function checkProceed() {
-    var actionPicked = document.querySelector('input[name="radioAction"]:checked');
-    var accountPicked = document.querySelector('input[name="radioSaving"]:checked');
-    document.getElementById('proceedBtn').disabled = !(actionPicked && accountPicked);
-  }
-
-  function selectAction(radioId, card) {
-    document.querySelectorAll('.action-card').forEach(function(c) { c.classList.remove('selected'); });
-    card.classList.add('selected');
-    document.getElementById(radioId).checked = true;
-    checkProceed();
-  }
-
-  function selectAccount(radioId, card) {
-    document.querySelectorAll('.account-card').forEach(function(c) { c.classList.remove('selected'); });
-    card.classList.add('selected');
-    document.getElementById(radioId).checked = true;
-    checkProceed();
-  }
-</script>
-
 {% endblock %}

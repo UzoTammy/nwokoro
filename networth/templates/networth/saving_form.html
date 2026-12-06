@@ -22,7 +22,7 @@
                 <div class="m-2">
                     <button class="btn btn-dark" type="submit">Save</button>
                     <a class="btn btn-outline-dark float-right"
-                       href="{% if account %}{% url 'networth-saving-detail' account.pk %}{% else %}{% url 'savings-list' %}{% endif %}">Cancel</a>
+                       href="{% if cancel_url %}{{cancel_url}}{% elif account %}{% url 'networth-saving-detail' account.pk %}{% else %}{% url 'savings-list' %}{% endif %}">Cancel</a>
                 </div>
             </form>
         </div>
