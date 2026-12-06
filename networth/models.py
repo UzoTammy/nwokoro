@@ -123,7 +123,8 @@ class Saving(models.Model):
             amount = business.capital(),
             description = f'Funds from {self.holder} on {date}',
             timestamp = date,
-            transaction_type = 'CR'
+            transaction_type = 'CR',
+            kind = BusinessTransaction.FUND,
         )
 
         self.value -= business.capital()
@@ -549,7 +550,8 @@ class Business(models.Model):
             amount=Money(form_data['profit'], self.unit_cost.currency),
             description=f'Plow back profit for {self.date.year-1} applied',
             timestamp=datetime.combine(self.date, time()),
-            transaction_type='CR'
+            transaction_type='CR',
+            kind=BusinessTransaction.PLOWBACK,
         )
 
     def liquidate(self, **form_data):
@@ -575,7 +577,8 @@ class Business(models.Model):
                 amount=amount,
                 description=f"Liquidation of {self.name}",
                 timestamp=timestamp,
-                transaction_type='DR'
+                transaction_type='DR',
+                kind=BusinessTransaction.LIQUIDATE,
             )
 
             SavingsTransaction.objects.create(
@@ -626,7 +629,8 @@ class Business(models.Model):
             amount = capital,
             description = f'Recapitalization of {self.name}',
             timestamp = timestamp,
-            transaction_type = 'CR'
+            transaction_type = 'CR',
+            kind = BusinessTransaction.FUND,
         )
 
         SavingsTransaction.objects.create(
@@ -845,6 +849,18 @@ class InjectFund(models.Model):
 
 # transactions
 class BusinessTransaction(models.Model):
+    # What the entry was, so reports don't have to guess from DR/CR
+    FUND, INJECT, WITHDRAW, REVALUE = 'FUND', 'INJECT', 'WITHDRAW', 'REVALUE'
+    PLOWBACK, DIVIDEND, LIQUIDATE = 'PLOWBACK', 'DIVIDEND', 'LIQUIDATE'
+    KIND_CHOICES = [
+        (FUND, 'Funding'),
+        (INJECT, 'Capital injection'),
+        (WITHDRAW, 'Capital withdrawal'),
+        (REVALUE, 'Revaluation'),
+        (PLOWBACK, 'Plow back'),
+        (DIVIDEND, 'Profit distribution'),
+        (LIQUIDATE, 'Liquidation'),
+    ]
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="user_business_transactions")
     business = models.ForeignKey(Business, on_delete=models.CASCADE, related_name='business_transactions')
@@ -852,6 +868,7 @@ class BusinessTransaction(models.Model):
     description = models.TextField(blank=True)
     timestamp = models.DateTimeField(default=timezone.now)
     transaction_type = models.CharField(max_length=2) # DR or CR
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
 
     def __str__(self):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"

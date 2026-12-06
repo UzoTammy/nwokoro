@@ -1,16 +1,18 @@
 """Per-user asset locations (networth/locations.py and the Preferences page)."""
 import datetime
+from importlib import import_module
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
 from .models import Business, BusinessTransaction, ExchangeRate, Saving, SavingsTransaction
-from .tools import get_assets_liabilities, networth_by_currency
+from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
 STATIC = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
@@ -274,3 +276,74 @@ class BusinessUpdateTest(TestCase):
         response = self.client.post(self.url, {'name': 'Owner Biz', 'description': '', 'host_country': 'CA',
                                                'date': '2024-01-15'})
         self.assertEqual(response.status_code, 302)
+
+
+class BusinessTransactionKindTest(TestCase):
+    """Business entries say what they were, and the earnings report only counts liquidations (#30)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def new_business(self, name='Biz', shares=14):
+        self.saving.create_business(name=name, shares=shares, unit_cost=Money(100, 'CAD'),
+                                    date=datetime.date(2025, 1, 1))
+        return Business.objects.get(owner=self.owner, name=name)
+
+    def liquidate(self, business, profit, when):
+        business.liquidate(savings_account=self.saving, return_type='P', value=Money(profit, 'CAD'),
+                           timestamp=timezone.make_aware(when))
+
+    def test_funding_and_liquidation_are_labelled(self):
+        business = self.new_business()
+        self.liquidate(business, 0, datetime.datetime(2025, 6, 1))
+        self.assertEqual(sorted(business.business_transactions.values_list('kind', flat=True)),
+                         [BusinessTransaction.FUND, BusinessTransaction.LIQUIDATE])
+
+    def test_recapitalizing_after_liquidation_funds_a_new_business(self):
+        business = self.new_business()
+        self.liquidate(business, 0, datetime.datetime(2025, 12, 31))
+        url = reverse('networth-business-re-capitalize', args=[business.pk])
+        self.client.post(url, {'savings': self.saving.pk, 'capital': '1000'})
+        new = Business.objects.get(owner=self.owner, is_active=True)
+        self.assertNotEqual(new.pk, business.pk)
+        self.assertEqual(new.capital(), Money(1000, 'CAD'))
+        self.assertEqual(new.business_transactions.get().kind, BusinessTransaction.FUND)
+
+    def test_earnings_report_counts_only_that_years_liquidations(self):
+        early = self.new_business('Early')                       # capital CAD 1400 = USD 1000
+        self.liquidate(early, 140, datetime.datetime(2025, 6, 1))   # profit CAD 140 = USD 100
+        late = self.new_business('Late')
+        self.liquidate(late, 280, datetime.datetime(2026, 6, 1))
+
+        capital, earnings = AggregatedAsset(self.owner, 2025).business()
+        self.assertEqual(capital, Money(1000, 'USD'))
+        self.assertEqual(earnings, Money(100, 'USD'))
+
+        capital, earnings = AggregatedAsset(self.owner, 2026).business()
+        self.assertEqual(earnings, Money(200, 'USD'))
+
+    def test_earnings_report_ignores_other_debits(self):
+        business = self.new_business()
+        BusinessTransaction.objects.create(user=self.owner, business=business, amount=Money(700, 'CAD'),
+                                           timestamp=timezone.make_aware(datetime.datetime(2025, 3, 1)),
+                                           transaction_type='DR', kind=BusinessTransaction.WITHDRAW)
+        self.assertEqual(AggregatedAsset(self.owner, 2025).business(), (Money(0, 'USD'), Money(0, 'USD')))
+
+    def test_migration_labels_existing_entries(self):
+        from django.apps import apps
+        backfill_kind = import_module('networth.migrations.0018_business_transaction_kind').backfill_kind
+        business = self.new_business()
+        business.business_transactions.all().delete()
+        for kind_type, description in (('DR', 'Liquidation of Biz'), ('CR', 'Plow back profit for 2024 applied'),
+                                       ('CR', 'Funds from Owner Bank'), ('CR', 'Recapitalization of Biz')):
+            BusinessTransaction.objects.create(user=self.owner, business=business, amount=Money(1, 'CAD'),
+                                               transaction_type=kind_type, description=description, kind='')
+        backfill_kind(apps, None)
+        self.assertEqual(dict(business.business_transactions.values_list('description', 'kind')), {
+            'Liquidation of Biz': 'LIQUIDATE', 'Plow back profit for 2024 applied': 'PLOWBACK',
+            'Funds from Owner Bank': 'FUND', 'Recapitalization of Biz': 'FUND',
+        })

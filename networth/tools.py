@@ -793,14 +793,17 @@ class AggregatedAsset:
     
 
     def business(self):
-        # all businesses that are active with FY ending 31st December
+        """Capital and earnings (USD) of the businesses liquidated in the year, FY ending
+        31st December. A liquidated business is closed, so its capital is still the
+        capital it had when it was liquidated."""
         business_sum, earning_sum = Money(0.0, 'USD'), Money(0.0, 'USD')
 
-        transactions = BusinessTransaction.objects.filter(user=self.owner).filter(transaction_type='DR')
+        transactions = BusinessTransaction.objects.filter(
+            user=self.owner, kind=BusinessTransaction.LIQUIDATE)
+        if self.year is not None:
+            transactions = transactions.filter(timestamp__year=self.year)
+
         if transactions.exists():
-            if self.year is not None:
-                transaction = transactions.filter(timestamp__year=self.year)
-                
             for transaction in transactions:
                 business_usd = Money(transaction.business.unit_cost.amount/exchange_rate(transaction.amount.currency)[0].amount, 'USD') * transaction.business.shares
                 business_sum += business_usd
