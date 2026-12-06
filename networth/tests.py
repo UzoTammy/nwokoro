@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FinancialData, FixedAsset, FixedAssetTransaction, InjectFund, Investment, InvestmentTransaction, Rent, RewardFund, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FinancialData, FixedAsset, FixedAssetTransaction, InfoNote, InjectFund, Investment, InvestmentTransaction, Rent, RewardFund, Saving,
                      SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -2225,3 +2225,85 @@ class NetworthHistoryTest(TestCase):
         self.assertEqual(ytd['period']['change'], Money(-100, 'USD'))
         self.assertEqual(ytd['low'].worth, Money(1100, 'USD'))
         self.assertEqual(self.client.get(self.url + '?range=bogus').context['chosen'], 'all')
+
+
+PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+
+
+class InfoDeskTest(TestCase):
+    """InfoDesk: own notes only, by urgency, with attachments kept in the database."""
+
+    def setUp(self):
+        self.owner = make_user()
+        self.other = make_user('other@example.com')
+        self.client.force_login(self.owner)
+        self.list_url = reverse('infodesk-list')
+
+    def note(self, title, user=None, **fields):
+        return InfoNote.objects.create(owner=user or self.owner, title=title, content='x', **fields)
+
+    def upload(self, data=PNG, name='receipt.png'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return SimpleUploadedFile(name, data)
+
+    def test_open_notes_most_urgent_first_and_only_mine(self):
+        low = self.note('Low', priority='low')
+        high = self.note('High', priority='high')
+        medium = self.note('Medium', priority='medium')
+        self.note('Done', status='resolved', resolved_at=timezone.now())
+        self.note('Theirs', user=self.other, priority='high')
+        context = self.client.get(self.list_url).context
+        self.assertEqual(list(context['notes']), [high, medium, low])
+        self.assertEqual(context['open_count'], 3)
+        resolved = self.client.get(self.list_url + '?show=resolved').context['notes']
+        self.assertEqual([n.title for n in resolved], ['Done'])
+        self.assertEqual([n.title for n in self.client.get(self.list_url + '?show=all&q=med').context['notes']],
+                         ['Medium'])
+
+    def test_create_with_attachment_and_view_it(self):
+        response = self.client.post(reverse('infodesk-create'), {
+            'title': 'Call the bank', 'content': 'About the GIC', 'priority': 'high', 'category': 'savings',
+            'status': 'pending', 'upload': self.upload()})
+        self.assertRedirects(response, self.list_url)
+        note = InfoNote.objects.get(title='Call the bank')
+        self.assertEqual((note.owner, note.attachment_name, note.attachment_type), (self.owner, 'receipt.png', 'image/png'))
+        file = self.client.get(reverse('infodesk-attachment', args=[note.pk]))
+        self.assertEqual((file['Content-Type'], file.content), ('image/png', PNG))
+        self.assertEqual(file['X-Content-Type-Options'], 'nosniff')
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse('infodesk-attachment', args=[note.pk])).status_code, 404)
+
+    def test_rejects_other_files_and_shows_form_errors(self):
+        response = self.client.post(reverse('infodesk-create'), {
+            'title': 'Bad', 'content': 'x', 'priority': 'low', 'category': 'other', 'status': 'pending',
+            'upload': self.upload(b'<html><script>alert(1)</script>', 'evil.png')})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('upload', response.context['form'].errors)
+        self.assertFalse(InfoNote.objects.filter(title='Bad').exists())
+        self.assertEqual(self.client.get(reverse('infodesk-create')).status_code, 200)
+
+    def test_resolve_start_edit_and_remove_attachment(self):
+        note = self.note('Review', attachment_name='a.png', attachment_type='image/png', attachment_data=PNG)
+        self.client.post(reverse('infodesk-start', args=[note.pk]), {'next': 'https://evil.example/'})
+        note.refresh_from_db()
+        self.assertEqual(note.status, 'in_progress')
+        response = self.client.post(reverse('infodesk-edit', args=[note.pk]), {
+            'title': 'Review', 'content': 'x', 'priority': 'low', 'category': 'review', 'status': 'in_progress',
+            'remove_attachment': 'on'})
+        self.assertRedirects(response, self.list_url)
+        note.refresh_from_db()
+        self.assertEqual((note.attachment_name, note.attachment_data), ('', None))
+        self.client.post(reverse('infodesk-resolve', args=[note.pk]), {'resolution_note': 'Done it'})
+        note.refresh_from_db()
+        self.assertEqual((note.status, note.resolution_note), ('resolved', 'Done it'))
+        self.assertIsNotNone(note.resolved_at)
+
+    def test_other_users_notes_are_not_found(self):
+        theirs = self.note('Theirs', user=self.other)
+        for name in ('infodesk-edit', 'infodesk-resolve', 'infodesk-attachment'):
+            with self.subTest(page=name):
+                self.assertEqual(self.client.get(reverse(name, args=[theirs.pk])).status_code, 404)
+        for name in ('infodesk-start', 'infodesk-delete'):
+            with self.subTest(page=name):
+                self.assertEqual(self.client.post(reverse(name, args=[theirs.pk])).status_code, 404)
+        self.assertTrue(InfoNote.objects.filter(pk=theirs.pk, status='pending').exists())

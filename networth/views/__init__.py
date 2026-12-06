@@ -42,5 +42,5 @@ from .forecast import (
     ForecastView, ForecastPDFView, ForecastEmailView,
 )
 from .preferences import NetworthPreferenceView
-from .infodesk import InfoDeskListView, InfoNoteCreateView, InfoNoteUpdateView, InfoNoteResolveView, InfoNoteDeleteView
+from .infodesk import InfoDeskListView, InfoNoteCreateView, InfoNoteUpdateView, InfoNoteResolveView, InfoNoteDeleteView, InfoNoteStartView, InfoNoteAttachmentView
 from .tutorials import TutorialListView, TutorialDetailView, TutorialGrowthView, RiskScoreStudyView

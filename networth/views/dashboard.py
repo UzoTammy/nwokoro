@@ -179,9 +179,7 @@ class NetworthHomeView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
             context['reward'] = reward_value
 
         # Section 10: InfoDesk navbar data
-        open_notes = InfoNote.objects.filter(
-            owner=self.request.user, status__in=['pending', 'in_progress']
-        ).order_by('-priority', '-created_at')
+        open_notes = InfoNote.objects.filter(owner=self.request.user).without_files().open().by_urgency()
         context['infodesk_count'] = open_notes.count()
         context['infodesk_preview'] = open_notes[:5]
 

@@ -18,7 +18,7 @@ from .views import (
      LiabilityListView, LiabilityCreateView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
      LiabilityBorrowMoreView, LiabilityChargeView, LiabilityForgiveView, LiabilityReverseView,
      email_report_preview,
-    InfoDeskListView, InfoNoteCreateView, InfoNoteUpdateView, InfoNoteResolveView, InfoNoteDeleteView,
+    InfoDeskListView, InfoNoteCreateView, InfoNoteUpdateView, InfoNoteResolveView, InfoNoteDeleteView, InfoNoteStartView, InfoNoteAttachmentView,
     TutorialListView, TutorialDetailView, TutorialGrowthView, RiskScoreStudyView,
 )
 
@@ -181,6 +181,8 @@ urlpatterns = [
     path('infodesk/<int:pk>/edit/', InfoNoteUpdateView.as_view(), name='infodesk-edit'),
     path('infodesk/<int:pk>/resolve/', InfoNoteResolveView.as_view(), name='infodesk-resolve'),
     path('infodesk/<int:pk>/delete/', InfoNoteDeleteView.as_view(), name='infodesk-delete'),
+    path('infodesk/<int:pk>/start/', InfoNoteStartView.as_view(), name='infodesk-start'),
+    path('infodesk/<int:pk>/attachment/', InfoNoteAttachmentView.as_view(), name='infodesk-attachment'),
 
     # Learn — investment tutorials
     path('learn/', TutorialListView.as_view(), name='tutorial-list'),

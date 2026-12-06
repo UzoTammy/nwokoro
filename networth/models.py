@@ -2003,7 +2003,23 @@ class FinancialData(models.Model):
         super().save(*args, **kwargs)
 
 
+class InfoNoteQuerySet(models.QuerySet):
+    def without_files(self):
+        """Lists never need the attachment bytes."""
+        return self.defer('attachment_data')
+
+    def open(self):
+        return self.filter(status__in=['pending', 'in_progress'])
+
+    def by_urgency(self):
+        """High priority first, then medium, then low; oldest first within each."""
+        rank = models.Case(models.When(priority='high', then=0), models.When(priority='medium', then=1),
+                           default=2, output_field=models.IntegerField())
+        return self.annotate(priority_rank=rank).order_by('priority_rank', 'created_at')
+
+
 class InfoNote(models.Model):
+    STALE_DAYS = 14
     PRIORITY_CHOICES = [('low', 'Low'), ('medium', 'Medium'), ('high', 'High')]
     CATEGORY_CHOICES = [
         ('investment', 'Investment'), ('savings', 'Savings'),
@@ -2020,16 +2036,34 @@ class InfoNote(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default='medium')
     category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default='other')
-    attachment = models.FileField(upload_to='infodesk/', null=True, blank=True)
+    attachment = models.FileField(upload_to='infodesk/', null=True, blank=True)  # unused: no file storage
+    # The attachment is kept in the database (Heroku's disk does not keep files)
+    attachment_name = models.CharField(max_length=200, blank=True)
+    attachment_type = models.CharField(max_length=50, blank=True)
+    attachment_data = models.BinaryField(null=True, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
     resolution_note = models.TextField(blank=True)
+
+    objects = InfoNoteQuerySet.as_manager()
 
     class Meta:
         ordering = ['-created_at']
 
     def __str__(self):
         return self.title
+
+    @property
+    def has_attachment(self):
+        return bool(self.attachment_name)
+
+    @property
+    def is_open(self):
+        return self.status != 'resolved'
+
+    @property
+    def is_stale(self):
+        return self.is_open and self.days_open > self.STALE_DAYS
 
     @property
     def priority_badge(self):

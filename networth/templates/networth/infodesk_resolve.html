@@ -1,41 +1,27 @@
 {% extends 'core/base.html' %}
+{% load crispy_forms_tags %}
 
 {% block content %}
-<div class="container mt-3">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-6">
-            <form class="mt-3" method="post" enctype="multipart/form-data">
-                {% csrf_token %}
-                <legend>Resolve Note</legend>
-                <hr>
-
-                <div class="card mb-3">
-                    <div class="card-body font-weight-lighter">
-                        <h6 class="font-weight-normal mb-1">{{ object.title }}</h6>
-                        <p class="mb-1" style="white-space: pre-wrap;">{{ object.content }}</p>
-                        <small class="text-muted">Open for {{ object.age_display }}</small>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label>What was actually done? <small class="text-muted">(vs. what was planned)</small></label>
-                    {{ form.resolution_note }}
-                </div>
-                <div class="form-group">
-                    <label>Attachment <small class="text-muted">(optional — add a screenshot or confirmation)</small></label>
-                    {% if object.attachment %}
-                    <div class="mb-2">
-                        <a href="{{ object.attachment.url }}" target="_blank" class="small">
-                            <i class="fa fa-paperclip mr-1"></i>{{ object.attachment.name|cut:"infodesk/" }}
-                        </a>
-                    </div>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-md-8 col-lg-6">
+            <h3>Resolve Note</h3>
+            <div class="card my-3">
+                <div class="card-body font-weight-lighter">
+                    <h5 class="font-weight-normal mb-1">{{object.title}}</h5>
+                    <p class="mb-1" style="white-space: pre-wrap;">{{object.content}}</p>
+                    <small class="text-muted">Open {{object.age_display}}, since {{object.created_at|date:"Y-m-d"}}</small>
+                    {% if object.has_attachment %}
+                    <div class="small mt-1"><a href="{% url 'infodesk-attachment' object.pk %}" target="_blank" rel="noopener"><i class="fa fa-paperclip mr-1"></i>{{object.attachment_name}}</a></div>
                     {% endif %}
-                    {{ form.attachment }}
                 </div>
-
+            </div>
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                {{form|crispy}}
                 <div class="m-2">
-                    <button class="btn btn-outline-dark" type="submit">Mark Resolved</button>
-                    <a class="btn btn-outline-dark float-right" href="{% url 'infodesk-list' %}">Back</a>
+                    <button class="btn btn-success" type="submit">Mark Resolved</button>
+                    <a class="btn btn-outline-dark float-right" href="{% url 'infodesk-list' %}">Cancel</a>
                 </div>
             </form>
         </div>

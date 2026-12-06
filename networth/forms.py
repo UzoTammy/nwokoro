@@ -1415,29 +1415,84 @@ class NetworthPreferenceForm(forms.ModelForm):
         return v
 
 
-class InfoNoteForm(forms.ModelForm):
+ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+# What an attachment may be, told by its first bytes rather than its name
+ATTACHMENT_SIGNATURES = [
+    (b'\x89PNG\r\n\x1a\n', 'image/png'), (b'\xff\xd8\xff', 'image/jpeg'), (b'GIF87a', 'image/gif'),
+    (b'GIF89a', 'image/gif'), (b'%PDF-', 'application/pdf'),
+]
+
+
+def attachment_type(data):
+    for signature, content_type in ATTACHMENT_SIGNATURES:
+        if data.startswith(signature):
+            return content_type
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+class InfoNoteAttachmentMixin:
+    """An optional upload (image or PDF, up to 5 MB) stored on the note itself; on a note
+    that has one, a box to remove it."""
+
+    def add_attachment_fields(self):
+        self.fields['upload'] = forms.FileField(
+            required=False, label='Attachment',
+            help_text='An image or PDF, up to 5 MB.' + (' Replaces the current one.' if self.instance.has_attachment else ''),
+            widget=forms.ClearableFileInput(attrs={'class': 'form-control-file', 'accept': 'image/*,application/pdf'}))
+        if self.instance.has_attachment:
+            self.fields['remove_attachment'] = forms.BooleanField(
+                required=False, label=f'Remove {self.instance.attachment_name}')
+
+    def clean_upload(self):
+        upload = self.cleaned_data.get('upload')
+        if not upload:
+            return None
+        if upload.size > ATTACHMENT_MAX_BYTES:
+            raise ValidationError('The file is over 5 MB.')
+        data = upload.read()
+        content_type = attachment_type(data)
+        if content_type is None:
+            raise ValidationError('Attach an image (PNG, JPEG, GIF, WebP) or a PDF.')
+        return {'name': upload.name[-200:], 'type': content_type, 'data': data}
+
+    def apply_attachment(self, note):
+        upload = self.cleaned_data.get('upload')
+        if upload:
+            note.attachment_name, note.attachment_type, note.attachment_data = upload['name'], upload['type'], upload['data']
+        elif self.cleaned_data.get('remove_attachment'):
+            note.attachment_name, note.attachment_type, note.attachment_data = '', '', None
+        return note
+
+
+class InfoNoteForm(InfoNoteAttachmentMixin, forms.ModelForm):
     class Meta:
         model = InfoNote
-        fields = ['title', 'content', 'priority', 'category', 'status', 'attachment']
+        fields = ['title', 'content', 'priority', 'category', 'status']
+        labels = {'content': 'Details'}
         widgets = {
-            'title': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Brief title'}),
-            'content': forms.Textarea(attrs={'class': 'form-control', 'rows': 4, 'placeholder': 'Details of the discussion or issue'}),
-            'priority': forms.Select(attrs={'class': 'form-control'}),
-            'category': forms.Select(attrs={'class': 'form-control'}),
-            'status': forms.Select(attrs={'class': 'form-control'}),
-            'attachment': forms.ClearableFileInput(attrs={'class': 'form-control-file'}),
+            'title': forms.TextInput(attrs={'placeholder': 'What needs doing or deciding'}),
+            'content': forms.Textarea(attrs={'rows': 5, 'placeholder': 'Details of the discussion or issue'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.add_attachment_fields()
 
-class InfoNoteResolveForm(forms.ModelForm):
+
+class InfoNoteResolveForm(InfoNoteAttachmentMixin, forms.ModelForm):
     class Meta:
         model = InfoNote
-        fields = ['resolution_note', 'attachment']
+        fields = ['resolution_note']
+        labels = {'resolution_note': 'What was done'}
         widgets = {
             'resolution_note': forms.Textarea(attrs={
-                'class': 'form-control', 'rows': 4,
-                'placeholder': 'Describe what was actually done vs. what was planned',
-            }),
-            'attachment': forms.ClearableFileInput(attrs={'class': 'form-control-file'}),
+                'rows': 4, 'placeholder': 'What was actually done, against what was planned'}),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.add_attachment_fields()
+        self.fields['upload'].help_text = 'A screenshot or confirmation: an image or PDF, up to 5 MB.'
 
