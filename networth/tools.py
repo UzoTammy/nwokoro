@@ -223,7 +223,7 @@ def exchange_rate(of:str, to:str=None):
 def get_assets_liabilities(owner):
     """queryset of active assets of current logged-in user"""
     investments = Investment.objects.filter(is_active=True).filter(owner=owner)
-    stocks = Stock.objects.filter(owner=owner)
+    stocks = Stock.objects.filter(owner=owner).filter(date_sold__isnull=True)
     savings = Saving.objects.filter(owner=owner)
     business = Business.objects.filter(owner=owner).filter(is_active=True)
     fixed_asset = FixedAsset.objects.filter(owner=owner).filter(is_active=True)
@@ -278,7 +278,7 @@ def get_value(instrument:QuerySet, _type:Optional[str]):
         elif _type.lower() == 'business':
             raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('shares')*F('unit_cost')).aggregate(Sum('value'))['value__sum']
         elif _type.lower() == 'stock':
-            raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('units')*F('unit_cost')).aggregate(Sum('value'))['value__sum']
+            raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('units')*F('unit_price')).aggregate(Sum('value'))['value__sum']
         elif _type.lower() == 'asset' or _type.lower() == 'saving':
             raw_value = instrument.filter(value_currency=currency).aggregate(Sum('value'))['value__sum']
         elif _type.lower() == 'liability':
@@ -318,7 +318,7 @@ def get_USD_value(instrument:QuerySet, _type:Optional[str]):
             elif _type.lower() == 'business':
                 raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('shares')*F('unit_cost')).aggregate(Sum('value'))['value__sum']
             elif _type.lower() == 'stock':
-                raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('units')*F('unit_cost')).aggregate(Sum('value'))['value__sum']
+                raw_value = instrument.filter(unit_cost_currency=currency).annotate(value=F('units')*F('unit_price')).aggregate(Sum('value'))['value__sum']
             elif _type.lower() == 'asset' or _type.lower() == 'saving':
                 raw_value = instrument.filter(value_currency=currency).aggregate(Sum('value'))['value__sum']
 
@@ -670,7 +670,7 @@ def networth_ratio(owner, country, currency, base_currency='USD'):
         stack.append(total_value)
 
         stock = Stock.objects.filter(owner=owner).filter(host_country=country).filter(unit_cost_currency=cur)
-        total_value = stock.annotate(val=F('units')*F('unit_cost')).aggregate(Sum('val'))['val__sum'] if stock.exists() else Decimal('0')
+        total_value = stock.annotate(val=F('units')*F('unit_price')).aggregate(Sum('val'))['val__sum'] if stock.exists() else Decimal('0')
         stack.append(total_value)
 
         total_value = sum(stack) 
@@ -726,7 +726,7 @@ def networth_by_currency(currency, owner):
     # get the aggregate
     saving_amount = savings.aggregate(Sum('value'))['value__sum'] if savings.exists() else Decimal('0')
     investment_amount = investments.aggregate(Sum('principal'))['principal__sum'] if investments.exists() else Decimal('0')
-    stock_amount = stocks.annotate(value=F('unit_cost')*F('units')).aggregate(Sum('value'))['value__sum'] if stocks.exists() else Decimal('0')      
+    stock_amount = stocks.annotate(value=F('unit_price')*F('units')).aggregate(Sum('value'))['value__sum'] if stocks.exists() else Decimal('0')      
     business_amount = business.annotate(value=F('unit_cost')*F('shares')).aggregate(Sum('value'))['value__sum'] if business.exists() else Decimal('0')
     fixed_asset_amount = fixed_asset.aggregate(Sum('value'))['value__sum'] if fixed_asset.exists() else Decimal('0')
     liability_amount = liability.aggregate(Sum('settlement_amount'))['settlement_amount__sum'] if liability.exists() else Decimal('0')
@@ -833,20 +833,25 @@ class AggregatedAsset:
     
 
     def stock(self):
-    # stock transaction
-        stock_sum, earning_sum = Money(0.0,'USD'), Money(0.0, 'USD')
-        transactions = StockTransaction.objects.filter(stock__owner=self.owner).filter(transaction_type='DR')
-        if transactions.exists():
-            if self.year is not None:
-                transactions = transactions.filter(timestamp__year=self.year)
-            for transaction in transactions:
-                stock_usd = Money(transaction.stock.unit_cost.amount/exchange_rate(transaction.amount.currency)[0].amount, 'USD') * transaction.stock.units
-                stock_sum += stock_usd
-                earning_amount = transaction.amount - (transaction.stock.unit_cost * transaction.stock.units)
-                earning_usd = Money(earning_amount.amount/exchange_rate(transaction.amount.currency)[0].amount, 'USD')
-                earning_sum += earning_usd
-        return stock_sum, earning_sum
+        """Cost (USD) of the stock units sold in the year, and the year's stock earnings
+        (USD): realised gains on those sales plus dividends."""
+        stock_sum, earning_sum = Money(0.0, 'USD'), Money(0.0, 'USD')
 
-    
+        def usd(money):
+            return Money(money.amount / exchange_rate(money.currency)[0].amount, 'USD')
+
+        entries = StockTransaction.objects.filter(
+            stock__owner=self.owner, kind__in=[StockTransaction.SELL, StockTransaction.DIVIDEND],
+            reverses__isnull=True, reversed_by__isnull=True)
+        if self.year is not None:
+            entries = entries.filter(timestamp__year=self.year)
+        for entry in entries:
+            if entry.kind == StockTransaction.DIVIDEND:
+                earning_sum += usd(entry.amount)
+            else:
+                gain = entry.realised_gain()
+                stock_sum += usd(entry.amount - gain)
+                earning_sum += usd(gain)
+        return stock_sum, earning_sum
 
 

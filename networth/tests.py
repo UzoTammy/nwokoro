@@ -14,7 +14,7 @@ from djmoney.money import Money
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
 from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Rent, Saving,
-                     SavingsTransaction, shift_months)
+                     SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
 STATIC = {
@@ -1474,3 +1474,165 @@ class LiabilityChangesTest(LiabilityTestBase):
         self.assertEqual((loan.source, loan.settlement_amount, loan.is_overdue()),
                          ('New Lender', Money(1100, 'CAD'), False))
         self.assertEqual(loan.to_usd(), Money(Decimal('1100') / Decimal('1.4'), 'USD'))
+
+
+class StockTestBase(TestCase):
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def at(self, month, day):
+        return timezone.make_aware(datetime.datetime(2026, month, day, 9, 0))
+
+    def make_stock(self, units=100, price=10, savings=None):
+        return Stock.acquire(owner=self.owner, holder='Maple', stock_type='Shares', units=units,
+                             price=Money(price, 'CAD'), date=datetime.date(2026, 1, 5), host_country='CA',
+                             savings_account=savings)
+
+    def url(self, name, stock, *args):
+        return reverse(f'networth-stock-{name}', args=[stock.pk, *args])
+
+    def refresh(self, *objects):
+        for obj in objects:
+            obj.refresh_from_db()
+
+
+class StockCreateTest(StockTestBase):
+
+    def post(self, url=None, **data):
+        payload = {'holder': 'Maple', 'stock_type': 'Shares', 'units': '100', 'unit_cost_0': '10',
+                   'unit_cost_1': 'CAD', 'date_bought': '2026-01-05', 'savings_account': self.saving.pk,
+                   'host_country': 'CA', 'description': ''}
+        payload.update(data)
+        return self.client.post(url or reverse('networth-stock-add'), payload)
+
+    def test_bought_from_savings(self):
+        response = self.post()
+        stock = Stock.objects.get()
+        self.assertRedirects(response, self.url('detail', stock))
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(9000, 'CAD'))
+        self.assertTrue(stock.is_active())
+        self.assertEqual((stock.value(), stock.cost()), (Money(1000, 'CAD'), Money(1000, 'CAD')))
+        entry = stock.stock_transactions.get()
+        self.assertEqual((entry.kind, entry.units, entry.savings_entry.transaction_type), (StockTransaction.BUY, 100, 'DR'))
+        self.assertIsNone(stock.reversible_entry())     # the first purchase can't be reversed
+
+    def test_already_owned_and_from_savings_page(self):
+        self.post(savings_account='')
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(10000, 'CAD'))
+        url = reverse('networth-stock-create', args=[self.saving.pk])
+        self.assertEqual(self.client.get(url).context['form'].initial['savings_account'], self.saving.pk)
+
+    def test_refuses_short_funds_wrong_currency_and_other_users_accounts(self):
+        self.assertIn('savings_account', self.post(units='2000').context['form'].errors)
+        self.assertIn('savings_account', self.post(unit_cost_1='NGN').context['form'].errors)
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other', host_country='CA',
+                                      value=Money(99999, 'CAD'))
+        self.assertIn('savings_account', self.post(savings_account=other.pk).context['form'].errors)
+        self.assertEqual(self.client.get(reverse('networth-stock-create', args=[other.pk])).status_code, 404)
+        self.assertFalse(Stock.objects.exists())
+
+
+class StockOwnershipTest(StockTestBase):
+
+    def test_other_users_get_404(self):
+        stock = self.make_stock()
+        self.client.force_login(make_user('other@example.com'))
+        for name in ('detail', 'update', 'buy', 'sell', 'dividend', 'price'):
+            self.assertEqual(self.client.get(self.url(name, stock)).status_code, 404, name)
+        self.assertNotContains(self.client.get(reverse('networth-stock-prices')), 'Maple')
+
+
+class StockTradingTest(StockTestBase):
+
+    def test_buy_more_averages_cost_and_reverses(self):
+        stock = self.make_stock()
+        self.client.post(self.url('buy', stock), {'units': '100', 'price': '12', 'savings_account': self.saving.pk,
+                                                  'timestamp': '2026-02-01T09:00'})
+        self.refresh(stock, self.saving)
+        self.assertEqual((stock.units, stock.unit_cost, stock.unit_price),
+                         (200, Money(11, 'CAD'), Money(12, 'CAD')))
+        self.assertEqual(self.saving.value, Money(8800, 'CAD'))
+        self.assertEqual(stock.ledger()[-1]['value'], Money(2400, 'CAD'))
+
+        stock.reverse_entry(stock.reversible_entry(), self.at(2, 2), 'Duplicate')
+        self.refresh(stock, self.saving)
+        self.assertEqual((stock.units, stock.unit_cost, stock.unit_price), (100, Money(10, 'CAD'), Money(10, 'CAD')))
+        self.assertEqual(self.saving.value, Money(10000, 'CAD'))
+        self.assertEqual(stock.ledger()[-1]['units'], 100)
+
+    def test_price_update_changes_value_not_cost(self):
+        stock = self.make_stock()
+        before = networth_by_currency('CAD', self.owner)
+        self.client.post(self.url('price', stock), {'price': '13', 'timestamp': '2026-03-01T09:00'})
+        self.refresh(stock)
+        self.assertEqual((stock.value(), stock.cost(), stock.gain_pct()), (Money(1300, 'CAD'), Money(1000, 'CAD'), Decimal('30.0')))
+        self.assertEqual(networth_by_currency('CAD', self.owner), before + 300)
+        self.assertEqual(stock.ledger()[-1]['value'], Money(1300, 'CAD'))
+        stock.reverse_entry(stock.reversible_entry(), self.at(3, 2), 'Wrong')
+        self.refresh(stock)
+        self.assertEqual(stock.unit_price, Money(10, 'CAD'))
+
+    def test_bulk_price_update(self):
+        maple = self.make_stock()
+        birch = Stock.acquire(owner=self.owner, holder='Birch', stock_type='Shares', units=10, price=Money(5, 'CAD'),
+                              date=datetime.date(2026, 1, 5), host_country='CA')
+        response = self.client.post(reverse('networth-stock-prices'),
+                                    {f'price_{maple.pk}': '11', f'price_{birch.pk}': '5', 'timestamp': '2026-03-01T09:00'})
+        self.assertRedirects(response, reverse('stock-list'))
+        self.refresh(maple, birch)
+        self.assertEqual((maple.unit_price, birch.unit_price), (Money(11, 'CAD'), Money(5, 'CAD')))
+        self.assertFalse(birch.stock_transactions.filter(kind=StockTransaction.PRICE).exists())
+
+    def test_partial_then_full_sale(self):
+        stock = self.make_stock()
+        self.client.post(self.url('sell', stock), {'units': '40', 'proceeds': '500', 'savings_account': self.saving.pk,
+                                                   'timestamp': '2026-04-01T09:00'})
+        self.refresh(stock, self.saving)
+        self.assertEqual((stock.units, stock.is_active(), self.saving.value), (60, True, Money(10500, 'CAD')))
+        self.assertEqual(stock.income(2026)['realised'], Money(100, 'CAD'))
+        self.assertIn('units', self.client.post(self.url('sell', stock), {
+            'units': '61', 'proceeds': '1', 'savings_account': self.saving.pk, 'timestamp': '2026-04-02T09:00'}).context['form'].errors)
+
+        self.client.post(self.url('sell', stock), {'units': '60', 'proceeds': '540', 'savings_account': self.saving.pk,
+                                                   'timestamp': '2026-05-01T09:00'})
+        self.refresh(stock)
+        self.assertFalse(stock.is_active())
+        self.assertEqual(stock.income(2026)['realised'], Money(40, 'CAD'))     # +100 then -60
+        self.assertNotIn(stock, get_assets_liabilities(owner=self.owner)['stocks'])
+        self.assertRedirects(self.client.get(self.url('buy', stock)), self.url('detail', stock))
+        self.assertContains(self.client.get(reverse('stock-list')), 'Sold')
+
+        cost, earnings = AggregatedAsset(self.owner, 2026).stock()
+        self.assertAlmostEqual(float(cost.amount), 1000 / 1.4, places=2)
+        self.assertAlmostEqual(float(earnings.amount), 40 / 1.4, places=2)
+
+        # Undoing the sale that closed it reopens the holding
+        stock.reverse_entry(stock.reversible_entry(), self.at(5, 2), 'Cancelled')
+        self.refresh(stock)
+        self.assertEqual((stock.units, stock.is_active()), (60, True))
+        self.assertEqual(stock.ledger()[-1]['units'], 60)
+
+    def test_dividend_is_income_and_leaves_value(self):
+        stock = self.make_stock()
+        self.client.post(self.url('dividend', stock), {'amount': '25', 'savings_account': self.saving.pk,
+                                                       'timestamp': '2026-06-01T09:00'})
+        self.refresh(stock, self.saving)
+        self.assertEqual((stock.value(), self.saving.value), (Money(1000, 'CAD'), Money(10025, 'CAD')))
+        self.assertEqual(stock.income(2026)['dividends'], Money(25, 'CAD'))
+        self.assertEqual(AggregatedAsset(self.owner, 2026).stock()[1].amount.quantize(Decimal('0.01')),
+                         (Decimal(25) / Decimal('1.4')).quantize(Decimal('0.01')))
+
+    def test_edit_keeps_units_and_prices(self):
+        stock = self.make_stock()
+        response = self.client.post(self.url('update', stock), {'holder': 'Maple Co', 'stock_type': 'TFSA',
+                                                                 'host_country': 'CA', 'description': 'Long term'})
+        self.assertRedirects(response, self.url('detail', stock))
+        self.refresh(stock)
+        self.assertEqual((stock.holder, stock.stock_type, stock.units), ('Maple Co', 'TFSA', 100))

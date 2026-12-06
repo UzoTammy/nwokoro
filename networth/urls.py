@@ -6,6 +6,7 @@ from .views import (
     InvestmentListView, InvestmentCreateView, InvestmentDetailView,
     InvestmentRolloverView, InvestmentUpdateView,
     InvestmentTerminationView, StockListView,StockCreateView, StockDetailView, StockUpdateView,
+    StockBuyView, StockSellView, StockDividendView, StockPriceView, StockReverseView, StockPricesView,
     SavingListView, SavingCreateView, SavingDetailView, SavingUpdateView, SavingsConversionView,
     BusinessListView, BusinessCreateView, BusinessDetailView, BusinessUpdateView, BusinessLiquidateView, BusinessWithdrawView, BusinessInjectView, BusinessRevalueView, BusinessPlowBackView, BusinessDistributeView, BusinessReverseView,
     BusinessReCapitalizeView,
@@ -41,12 +42,20 @@ urlpatterns = [
          name='networth-investment-terminate'),
 
     path('stock/list/', StockListView.as_view(), name='stock-list'),
+    path('stock/create/', StockCreateView.as_view(), name='networth-stock-add'),
+    path('stock/prices/', StockPricesView.as_view(), name='networth-stock-prices'),
+    # from a savings account's page: `pk` is the account it is paid from
     path('stock/<int:pk>/create/', StockCreateView.as_view(),
          name='networth-stock-create'),
     path('stock/<int:pk>/detail/', StockDetailView.as_view(),
          name='networth-stock-detail'),
     path('stock/<int:pk>/update/', StockUpdateView.as_view(),
          name='networth-stock-update'),
+    path('stock/<int:pk>/buy/', StockBuyView.as_view(), name='networth-stock-buy'),
+    path('stock/<int:pk>/sell/', StockSellView.as_view(), name='networth-stock-sell'),
+    path('stock/<int:pk>/dividend/', StockDividendView.as_view(), name='networth-stock-dividend'),
+    path('stock/<int:pk>/price/', StockPriceView.as_view(), name='networth-stock-price'),
+    path('stock/<int:pk>/reverse/<int:entry_pk>/', StockReverseView.as_view(), name='networth-stock-reverse'),
 
     path('saving/list/', SavingListView.as_view(), name='savings-list'),
     path('saving/create/', SavingCreateView.as_view(),

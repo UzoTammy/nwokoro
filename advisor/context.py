@@ -61,7 +61,9 @@ def build_financial_context() -> str:
         if s["is_active"]:
             lines.append(
                 f"  {s['holder']} ({s['stock_type']}): {s['units']} units @ "
-                f"{s['unit_cost']} {s['currency']} = {s['cost_value']} cost / {s['market_value']} market"
+                f"avg cost {s['unit_cost']}, price {s['unit_price']} {s['currency']} (as of {s['price_as_of']}) = "
+                f"{s['cost_value']} cost / {s['market_value']} market; this year dividends "
+                f"{s['dividends_this_year']}, realised gains {s['realised_gains_this_year']}"
             )
 
     lines += ["", "=== BUSINESSES ==="]

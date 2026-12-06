@@ -236,8 +236,11 @@ def get_borrowed_funds() -> list[dict]:
 
 
 def get_stocks() -> list[dict]:
-    """Return all stock holdings. Active stocks have no date_sold."""
+    """Return all stock holdings. Active stocks have no date_sold. Market value (units x
+    latest price) is what counts in net worth."""
+    from django.utils import timezone
     from networth.models import Stock
+    year = timezone.localdate().year
     return [
         {
             "owner": s.owner.email,
@@ -253,6 +256,9 @@ def get_stocks() -> list[dict]:
             "date_bought": s.date_bought.isoformat() if s.date_bought else None,
             "date_sold": s.date_sold.isoformat() if s.date_sold else None,
             "is_active": s.date_sold is None,
+            "price_as_of": s.price_date().date().isoformat(),
+            "dividends_this_year": str(s.income(year)["dividends"].amount),
+            "realised_gains_this_year": str(s.income(year)["realised"].amount),
         }
         for s in Stock.objects.select_related("owner").all()
     ]
@@ -338,7 +344,7 @@ def get_net_worth_summary() -> dict:
 
     savings_usd      = sum(to_usd(s.value.amount, s.value_currency) for s in Saving.objects.all())
     investments_usd  = sum(to_usd(i.principal.amount, i.principal_currency) for i in Investment.objects.filter(is_active=True))
-    stocks_usd       = sum(to_usd(s.unit_cost.amount * s.units, s.unit_cost_currency) for s in Stock.objects.filter(date_sold__isnull=True))
+    stocks_usd       = sum(to_usd(s.unit_price.amount * s.units, s.unit_cost_currency) for s in Stock.objects.filter(date_sold__isnull=True))
     businesses_usd   = sum(to_usd(b.unit_cost.amount * b.shares, b.unit_cost_currency) for b in Business.objects.filter(is_active=True))
     fixed_assets_usd = sum(to_usd(fa.value.amount, fa.value_currency) for fa in FixedAsset.objects.filter(is_active=True))
     liabilities_usd  = sum(to_usd(l.balance_amount.amount, l.balance_amount_currency) for l in Liability.objects.all())

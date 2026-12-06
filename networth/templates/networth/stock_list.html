@@ -17,63 +17,110 @@
     </div>
 </nav>
 
-<div class="container mt-3">
-    <div class="row mt-1">
+<div class="container mt-5">
+    <div class="row mt-1 align-items-center">
         <div class="col">
-            <h1 class="font-weight-lighter">Stock</h1>
+            <h1 class="font-weight-lighter">Stocks</h1>
+        </div>
+        <div class="col-auto">
+            {% if stocks %}<a class="btn btn-dark" href="{% url 'networth-stock-prices' %}"><i class="fa fa-tag"></i> Update prices</a>{% endif %}
+            <a class="btn btn-outline-dark" href="{% url 'networth-stock-add' %}"><i class="fa fa-plus"></i> Add holding</a>
         </div>
     </div>
-    
-    <div class="row mb-3">
+
+    <div class="row mb-3 mt-2">
         {% if stocks %}
-        <div class="col-sm-8 font-weight-lighter">
-            <table class="table">
+        <div class="col-lg-9 font-weight-lighter">
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Holding</th>
+                            <th class="text-right">Units</th>
+                            <th class="text-right">Avg cost</th>
+                            <th class="text-right">Price</th>
+                            <th class="text-right">Value</th>
+                            <th class="text-right">Gain</th>
+                            <th class="text-right">To USD</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for stock in stocks %}
+                        {% with pct=stock.gain_pct price_date=stock.price_date %}
+                        <tr>
+                            <td>
+                                <a href="{% url 'networth-stock-detail' stock.pk %}">{{stock.holder}}</a>
+                                <small class="text-muted">{{stock.stock_type}} · {{stock.host_country}}</small>
+                            </td>
+                            <td class="text-right">{{stock.units}}</td>
+                            <td class="text-right">{{stock.unit_cost}}</td>
+                            <td class="text-right">{{stock.unit_price}}<br><small class="text-muted">{{price_date|date:"Y-m-d"}}</small></td>
+                            <td class="text-right">{{stock.value}}</td>
+                            <td class="text-right {% if pct < 0 %}text-danger{% elif pct > 0 %}text-success{% endif %}">
+                                {% if pct is not None %}{{pct}}%{% else %}—{% endif %}
+                            </td>
+                            <td class="text-right">{{stock.to_usd}}</td>
+                        </tr>
+                        {% endwith %}
+                        {% endfor %}
+                        <tr>
+                            <td colspan="6">Total in USD</td>
+                            <td class="text-right">{{to_usd_total}}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="small text-muted">Holdings are valued at their latest price; the date under each price is when it was last set.</p>
+        </div>
+
+        <div class="col-lg-3 font-weight-lighter">
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item list-group-item-primary text-center">Summary</li>
+                <li class="list-group-item">Holdings <span class="float-right badge badge-info">{{stocks|length}}</span></li>
+            </ul>
+            {% for currency, row in by_currency %}
+            <h6 class="mt-3">{{currency}}</h6>
+            <ul class="list-group list-group-flush small">
+                <li class="list-group-item">Value<span class="float-right">{{row.value}}</span></li>
+                <li class="list-group-item">Cost<span class="float-right">{{row.cost}}</span></li>
+                <li class="list-group-item">Unrealised<span class="float-right {% if row.gain.amount < 0 %}text-danger{% elif row.gain.amount > 0 %}text-success{% endif %}">{{row.gain}}</span></li>
+                <li class="list-group-item">Dividends {{year}}<span class="float-right">{{row.dividends}}</span></li>
+                <li class="list-group-item">Realised {{year}}<span class="float-right">{{row.realised}}</span></li>
+            </ul>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="font-italic ml-3">No holdings yet. Add one bought from savings, or one you already own.</p>
+        {% endif %}
+    </div>
+
+    {% if sold %}
+    <div class="row mb-3">
+        <div class="col-lg-9 font-weight-lighter">
+            <h4 class="font-weight-lighter">Sold</h4>
+            <table class="table table-sm">
                 <thead>
                     <tr>
-                        <th>Holder</th>
-                        <th>Date</th>
-                        <th class="text-center"># of units</th>
-                        <th class="text-center">Cost</th>
-                        <th class="text-center">Value</th>
-                        <th class="text-center">To USD</th>
+                        <th>Holding</th>
+                        <th class="text-center">Bought</th>
+                        <th class="text-center">Sold</th>
+                        <th class="text-right">Realised gain</th>
                     </tr>
                 </thead>
                 <tbody>
-                        {% for stock in stocks %}
-                        <tr>
-                            <td><a href="{% url 'networth-stock-detail' stock.pk %}">{{stock.holder}}</a></td>
-                            <td>{{stock.date_bought.date}}</td>
-                            <td class="text-center">{{stock.units}}</td>
-                            <td class="text-right">{{stock.unit_cost}}</td>
-                            <td class="text-right">{{stock.value}}</td>
-                            <td class="text-right">{{stock.to_usd}}</td>
-                        </tr>
-                        {% endfor %}
-                        <tr>
-                            <td colspan="5">Total in USD</td>
-                            <td class="text-right">{{to_usd_total}}</td>
-                        </tr>
+                    {% for stock in sold %}
+                    <tr>
+                        <td><a href="{% url 'networth-stock-detail' stock.pk %}">{{stock}}</a></td>
+                        <td class="text-center">{{stock.date_bought|date:"Y-m-d"}}</td>
+                        <td class="text-center">{{stock.date_sold|date:"Y-m-d"}}</td>
+                        <td class="text-right">{{stock.income.realised}}</td>
+                    </tr>
+                    {% endfor %}
                 </tbody>
             </table>
-
-            
         </div>
-
-        <div class="col-sm-4 font-weight-lighter">
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item list-group-item-primary text-center">Summary</li>
-                <li class="list-group-item">Count <span class="float-right badge badge-info">{{stocks.count}}</span></li>
-                {% for stock in stock_total %}
-                <li class="list-group-item"> {{stock.currency}}
-                    <span class="float-right">{{stock}}</span>
-                </li>
-                {% endfor %}
-            </ul>
-        </div>
-        {% else %}
-        <p class="font-italic ml-2">No Stock investment</p>
-        {% endif %}
     </div>
+    {% endif %}
 
 </div>
 

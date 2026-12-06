@@ -73,40 +73,12 @@ class Saving(models.Model):
             transaction_type = 'DR'
         )
     
-    def create_stock(self, holder, units, unit_cost, unit_price, date_bought, stock_type):
-        
-        stock = Stock.objects.create(
-            owner = self.owner,
-            holder = holder,
-            units = units,
-            unit_cost = unit_cost,
-            unit_price = unit_price,
-            date_bought = date_bought,
-            date_sold = None,
-            host_country = self.host_country,
-            stock_type = stock_type
-        )
-
-        StockTransaction.objects.create(
-            user = self.owner,
-            stock = stock,
-            amount = stock.value(),
-            description = f'Funds from {self.holder} on {date_bought}',
-            timestamp = date_bought,
-            transaction_type = 'CR'
-        )
-
-        self.value -= stock.value()
-        self.save()
-
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = stock.value(),
-            description = f'Funds to {stock.holder} on {date_bought}',
-            timestamp = date_bought,
-            transaction_type = 'DR'
-        )
+    def create_stock(self, holder, units, unit_cost, unit_price, date_bought, stock_type,
+                     host_country=None, description=''):
+        """Buy a stock holding with money from this account, at `unit_cost` a unit."""
+        return Stock.acquire(owner=self.owner, holder=holder, stock_type=stock_type, units=units,
+                             price=unit_cost, date=date_bought, host_country=host_country or self.host_country,
+                             description=description, savings_account=self)
 
     def create_business(self, name, shares, unit_cost, date, host_country=None):
         """Start a business funded from this account. `host_country` is where the business
@@ -379,6 +351,9 @@ class Investment(models.Model):
 
 
 class Stock(models.Model):
+    """A holding of shares or fund units. `unit_cost` is the average cost of a unit held,
+    `unit_price` its latest price; the holding is worth units x price. Selling every unit
+    closes it (`date_sold`)."""
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="user_stocks")
     holder = models.CharField(max_length=30)
     units = models.PositiveIntegerField()
@@ -386,59 +361,39 @@ class Stock(models.Model):
     unit_price = MoneyField(max_digits=12, decimal_places=2)
     host_country = models.CharField(max_length=30)
     date_bought = models.DateTimeField(default=timezone.now)
-    date_sold = models.DateTimeField(default=timezone.now, blank=True, null=True)
+    date_sold = models.DateTimeField(default=None, blank=True, null=True)
     stock_type = models.CharField(max_length=30, default='TFSA')
-    description = models.CharField(max_length=250, default='')
-
+    description = models.CharField(max_length=250, default='', blank=True)
 
     def __str__(self):
-        return f'{self.stock_type} @ {self.holder}'
-    
-    def save(self, *args, **kwargs):
-        """Call clean before saving."""
-        self.clean()
-        super().save(*args, **kwargs)
+        return f'{self.holder} {self.stock_type}'
 
     def is_active(self):
-        if self.date_sold:
-            return False
-        return True
-    
+        return self.date_sold is None
+
     def value(self):
+        """What the holding is worth at the latest price."""
+        return self.unit_price * self.units
+
+    current_worth = value
+
+    def cost(self):
+        """What the units held cost."""
         return self.unit_cost * self.units
-    
+
+    def gain(self):
+        return self.value() - self.cost()
+
+    def gain_pct(self):
+        cost = self.cost()
+        if not cost.amount:
+            return None
+        return (self.gain().amount / cost.amount * 100).quantize(Decimal('0.1'))
+
     def to_usd(self):
         exchange_rate_qs = ExchangeRate.objects.all()
         value = self.value() / exchange_rate_qs.get(target_currency=self.unit_cost_currency).rate
         return Money(value.amount, 'USD')
-
-    def current_worth(self):
-        return self.unit_price * self.units
-    
-    def sell(self, selling_date, adjusted_amount, saving_account, description):
-        """
-            a. create date_sold
-            b. transfer value or less to savings account
-            c. generate a transaction
-        """
-
-        self.date_sold = selling_date
-        self.save()
-
-        """Adjusted amount can be nil or something"""
-        amount = self.current_worth() - adjusted_amount
-
-        saving_account.value += amount
-        saving_account.save()
-
-        StockTransaction.objects.create(
-            user=self.owner,
-            stock=self,
-            amount=amount,
-            description=description,
-            timestamp=selling_date,
-            transaction_type='CR'
-        )
 
     def update_holders(self):
         # get all holders in savings
@@ -446,11 +401,214 @@ class Stock(models.Model):
         self.owner.preference.stock_holders = list(holders)
         self.owner.preference.save()
 
-    def review(self):
-        pass
-        """End of financial year review to conform to current state.
-        It will create a Stock Transaction which can be used to reflect on 
-        """
+    # --- buying ------------------------------------------------------------------
+
+    @classmethod
+    def acquire(cls, owner, holder, stock_type, units, price: Money, date, host_country, description='',
+                savings_account=None):
+        """Start a holding of `units` at `price` a unit. Bought with `savings_account`, the
+        cost comes out of it; without one it is a holding already owned (e.g. moved in
+        from elsewhere), and only its value is recorded."""
+        if units <= 0:
+            raise ValueError('Units must be more than zero')
+        if price.amount <= 0:
+            raise ValueError('Price must be more than zero')
+        cost = price * units
+        if savings_account is not None:
+            check_account(savings_account, owner.pk, cost, paying_out=True)
+        timestamp = date if isinstance(date, datetime) else start_of_day(date)
+
+        with db_transaction.atomic():
+            stock = cls.objects.create(owner=owner, holder=holder, stock_type=stock_type, units=units,
+                                       unit_cost=price, unit_price=price, date_bought=timestamp, date_sold=None,
+                                       host_country=host_country, description=description)
+            source = (f'Bought with funds from {savings_account.holder}' if savings_account
+                      else 'Recorded as already owned')
+            stock._record(StockTransaction.BUY, 'CR', cost, timestamp, f'{source}: {units} units at {price}',
+                          savings_account, 'DR', f'Purchase of {units} {stock} units at {price}',
+                          units=units, unit_price=price.amount)
+        return stock
+
+    def _record(self, kind, entry_type, amount, timestamp, description,
+                savings_account=None, savings_type=None, savings_description=None, **extra):
+        """Write a ledger entry. With a savings account the cash moves there too: 'DR'
+        takes it out of the account, 'CR' pays it in."""
+        entry = StockTransaction(user=self.owner, stock=self, amount=amount, description=description,
+                                 timestamp=timestamp, transaction_type=entry_type, kind=kind, **extra)
+        if savings_account is not None:
+            entry.savings_entry = SavingsTransaction.objects.create(
+                user=self.owner, savings=savings_account, amount=amount,
+                description=savings_description or f'{description} ({self})',
+                timestamp=timestamp, transaction_type=savings_type)
+            if savings_type == 'DR':
+                savings_account.value -= amount
+            else:
+                savings_account.value += amount
+            savings_account.save()
+        entry.save()
+        return entry
+
+    def _check_open(self, amount: Money = None):
+        if not self.is_active():
+            raise ValueError(f'{self} has been sold')
+        if amount is not None:
+            if amount.currency != self.unit_cost.currency:
+                raise ValueError(f'Amount must be in {self.unit_cost.currency}')
+            if amount.amount <= 0:
+                raise ValueError('Amount must be more than zero')
+
+    def buy(self, units, price: Money, savings_account, timestamp, description=''):
+        """Buy more units from savings. The average cost is recalculated and the price
+        becomes the price paid."""
+        self._check_open(price)
+        if units <= 0:
+            raise ValueError('Units must be more than zero')
+        cost = price * units
+        check_account(savings_account, self.owner_id, cost, paying_out=True)
+        prior_cost, prior_price = self.unit_cost.amount, self.unit_price.amount
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            total = self.unit_cost * self.units + cost
+            self.units += units
+            self.unit_cost = Money((total.amount / self.units).quantize(Decimal('0.01')), total.currency)
+            self.unit_price = price
+            self.save()
+            return self._record(StockTransaction.BUY, 'CR', cost, timestamp,
+                                f'Bought {units} units at {price}{note}', savings_account, 'DR',
+                                units=units, unit_price=price.amount,
+                                prior_unit_cost=prior_cost, prior_unit_price=prior_price)
+
+    # --- selling and income ------------------------------------------------------
+
+    def sell(self, units, proceeds: Money, savings_account, timestamp, description=''):
+        """Sell `units` for `proceeds` (after fees) into savings. Selling every unit closes
+        the holding. Returns the realised gain: proceeds less what those units cost."""
+        self._check_open(proceeds)
+        if not 0 < units <= self.units:
+            raise ValueError(f'Sell between 1 and {self.units} units')
+        check_account(savings_account, self.owner_id, proceeds)
+        gain = proceeds - self.unit_cost * units
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self.units -= units
+            if self.units == 0:
+                self.date_sold = timestamp
+            self.save()
+            self._record(StockTransaction.SELL, 'DR', proceeds, timestamp,
+                         f'Sold {units} units for {proceeds}{note}', savings_account, 'CR',
+                         units=units, prior_unit_cost=self.unit_cost.amount, prior_unit_price=self.unit_price.amount)
+        return gain
+
+    def add_dividend(self, amount: Money, savings_account, timestamp, description=''):
+        """A dividend or distribution paid into savings. The holding is unchanged."""
+        self._check_open(amount)
+        check_account(savings_account, self.owner_id, amount)
+        note = f' ({description})' if description else ''
+        return self._record(StockTransaction.DIVIDEND, 'CR', amount, timestamp, f'Dividend{note}',
+                            savings_account, 'CR', f'Dividend from {self}{note}')
+
+    def update_price(self, price: Money, timestamp):
+        """Record the latest price. No cash moves. Returns the change in value."""
+        self._check_open(price)
+        if price == self.unit_price:
+            raise ValueError('The price is unchanged')
+        change = (price - self.unit_price) * self.units
+        with db_transaction.atomic():
+            prior = self.unit_price.amount
+            self.unit_price = price
+            self.save()
+            self._record(StockTransaction.PRICE, 'CR' if change.amount >= 0 else 'DR', abs(change), timestamp,
+                         f'Price {Money(prior, price.currency)} to {price}',
+                         unit_price=price.amount, prior_unit_price=prior)
+        return change
+
+    # --- reading the ledger --------------------------------------------------------
+
+    def ledger(self):
+        """Entries oldest first, each with the units and value after it, worked out by
+        replaying buys, sales and prices."""
+        rows, units, price = [], 0, Decimal(0)
+        currency = self.unit_cost.currency
+        for entry in self.stock_transactions.select_related('reversed_by').order_by('timestamp', 'pk'):
+            # A buy (CR) or the reversal of a sale (CR) adds units; a sale or undone buy (DR) removes them
+            if entry.kind in (StockTransaction.BUY, StockTransaction.SELL) and entry.units:
+                units += entry.units if entry.transaction_type == 'CR' else -entry.units
+            if entry.unit_price is not None and entry.kind in (StockTransaction.BUY, StockTransaction.PRICE):
+                price = entry.unit_price
+            rows.append({'entry': entry, 'units': units, 'value': Money(price * units, currency)})
+        return rows
+
+    def _live_entries(self):
+        """Entries still in effect: a reversed entry and its reversal cancel out."""
+        return self.stock_transactions.filter(reverses__isnull=True, reversed_by__isnull=True)
+
+    def income(self, year=None) -> dict:
+        """Dividends and realised gains on sales, all time or in one calendar year."""
+        zero = Money(0, self.unit_cost.currency)
+        totals = {'dividends': zero, 'realised': zero}
+        entries = self._live_entries().filter(kind__in=[StockTransaction.DIVIDEND, StockTransaction.SELL])
+        if year is not None:
+            entries = entries.filter(timestamp__year=year)
+        for entry in entries:
+            if entry.kind == StockTransaction.DIVIDEND:
+                totals['dividends'] += entry.amount
+            else:
+                totals['realised'] += entry.realised_gain()
+        totals['total'] = totals['dividends'] + totals['realised']
+        return totals
+
+    def price_date(self):
+        """When the price was last set (a purchase or a price update)."""
+        entry = (self.stock_transactions.filter(kind__in=[StockTransaction.BUY, StockTransaction.PRICE])
+                 .order_by('-timestamp', '-pk').first())
+        return entry.timestamp if entry else self.date_bought
+
+    # --- undoing a mistake -------------------------------------------------------
+
+    def reversible_entry(self):
+        """The entry "Reverse" would undo: the latest still in effect, unless it is the
+        first purchase. Works on a sold holding too, to undo the sale that closed it."""
+        latest = self._live_entries().order_by('-timestamp', '-pk').first()
+        if latest is None or latest.kind not in StockTransaction.REVERSIBLE:
+            return None
+        first = self.stock_transactions.order_by('timestamp', 'pk').first()
+        return None if latest.pk == first.pk else latest
+
+    def reverse_entry(self, entry, timestamp, reason):
+        """Undo `entry` with an equal and opposite one, putting back the units, the cost,
+        the price and the savings account it used. Returns the reversal entry."""
+        if entry.stock_id != self.pk or entry != self.reversible_entry():
+            raise ValueError('Only the latest entry can be reversed, and not the first purchase')
+
+        savings_account = savings_type = None
+        if entry.kind in StockTransaction.MOVES_CASH:
+            if entry.savings_entry_id is None:
+                raise ValueError('The savings entry this used is gone, so it cannot be reversed here')
+            savings_account = entry.savings_entry.savings
+            savings_type = 'CR' if entry.savings_entry.transaction_type == 'DR' else 'DR'
+            if savings_type == 'DR' and savings_account.value < entry.amount:
+                raise ValueError(f'Insufficient funds: {savings_account.holder} has {savings_account.value}')
+        currency = self.unit_cost.currency
+        extra = {'units': entry.units}
+
+        with db_transaction.atomic():
+            if entry.kind == StockTransaction.BUY:
+                if entry.units > self.units:
+                    raise ValueError('Those units have since been sold')
+                self.units -= entry.units
+                self.unit_cost = Money(entry.prior_unit_cost, currency)
+                self.unit_price = Money(entry.prior_unit_price, currency)
+                extra['unit_price'] = entry.prior_unit_price
+            elif entry.kind == StockTransaction.SELL:
+                self.units += entry.units
+                self.date_sold = None
+            elif entry.kind == StockTransaction.PRICE:
+                self.unit_price = Money(entry.prior_unit_price, currency)
+                extra['unit_price'] = entry.prior_unit_price
+            self.save()
+            return self._record(entry.kind, 'DR' if entry.transaction_type == 'CR' else 'CR', entry.amount,
+                                timestamp, f'Reversal of "{entry.description}": {reason}',
+                                savings_account, savings_type, reverses=entry, **extra)
 
 
 def shift_years(day, years):
@@ -1721,12 +1879,40 @@ class InvestmentTransaction(models.Model):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"
 
 class StockTransaction(models.Model):
+    # What the entry was. A buy is CR (amount paid), a sale DR (amount received), a price
+    # change CR/DR by the change in value, a dividend CR (paid into savings).
+    BUY, SELL, PRICE, DIVIDEND = 'BUY', 'SELL', 'PRICE', 'DIVIDEND'
+    KIND_CHOICES = [(BUY, 'Purchase'), (SELL, 'Sale'), (PRICE, 'Price update'), (DIVIDEND, 'Dividend')]
+    REVERSIBLE = (BUY, SELL, PRICE, DIVIDEND)    # except a holding's first purchase
+    MOVES_CASH = (BUY, SELL, DIVIDEND)
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="user_stock_transactions")
     stock = models.ForeignKey(Stock, on_delete=models.CASCADE, related_name='stock_transactions')
     amount = MoneyField(max_digits=12, decimal_places=2)
     description = models.TextField(blank=True)
     timestamp = models.DateTimeField(default=timezone.now)
     transaction_type = models.CharField(max_length=2) # DR or CR
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    # Units bought or sold; the price set by a buy or price update; and what the holding's
+    # average cost and price were before, so the entry can be reversed
+    units = models.PositiveIntegerField(null=True, blank=True)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    prior_unit_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    prior_unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    savings_entry = models.OneToOneField('SavingsTransaction', null=True, blank=True,
+                                         on_delete=models.SET_NULL, related_name='stock_entry')
+    reverses = models.OneToOneField('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='reversed_by')
+
+    def realised_gain(self) -> Money:
+        """For a sale: what it brought in less what the units sold had cost."""
+        if self.kind != self.SELL or not self.units or self.prior_unit_cost is None:
+            return Money(0, self.amount.currency)
+        return self.amount - Money(self.prior_unit_cost * self.units, self.amount.currency)
+
+    @property
+    def is_reversal_pair(self):
+        return self.reverses_id is not None or hasattr(self, 'reversed_by')
 
     def __str__(self):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"

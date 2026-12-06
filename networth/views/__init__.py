@@ -11,6 +11,7 @@ from .investments import (
 )
 from .stocks import (
     StockListView, StockCreateView, StockDetailView, StockUpdateView,
+    StockBuyView, StockSellView, StockDividendView, StockPriceView, StockReverseView, StockPricesView,
 )
 from .business import (
     BusinessListView, BusinessCreateView, BusinessDetailView,

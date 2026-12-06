@@ -237,63 +237,6 @@ class InvestmentRolloverForm(forms.Form):
                 value_currency=inv.principal.currency)
             self.fields['savings_account'].queryset = queryset
 
-class StockCreateForm(forms.ModelForm):
-
-    holder = forms.CharField(widget=DatalistWidget(), label='Holder')
-
-    date_bought = forms.DateField(
-        label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    stock_type = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options().get('stock_type')))#
-
-
-    class Meta:
-        model = Stock
-        fields = ['holder', 'units', 'unit_cost',
-                  'date_bought', 'host_country', 'stock_type']
-
-    def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        self.user = kwargs.pop('user', None)
-        super().__init__(*args, **kwargs)
-
-        if self.pk:
-            self.savings_account = Saving.objects.get(pk=self.pk)
-
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            self.fields['holder'].widget.choices = [(holder, holder) for holder in preference.stock_holders]
-            self.fields['holder'].help_text = "Select from the list or type a new holder"
-
-
-    def clean(self):
-        if self.savings_account.value.currency != self.cleaned_data['unit_cost'].currency:
-            raise ValidationError("Currency cannot mismatch")
-
-        if self.savings_account.value < self.cleaned_data['unit_cost'] * self.cleaned_data['units']:
-            raise ValidationError("Insufficient fund in saving account")
-
-class StockUpdateForm(forms.ModelForm):
-
-    holder = forms.ChoiceField(widget=forms.Select(
-        choices=[(None, 'List is empty')])) #
-    # date_bought = forms.DateField(label='Purchase Date', widget=forms.DateInput(attrs={'type': 'date'}))
-    stock_type = forms.CharField(
-        widget=forms.Select(choices=OptionChoices.get_options()['stock_type'])) #
-    
-    def __init__(self, *args, **kwargs):
-        self.user = kwargs.pop('user', None)
-        super().__init__(*args, **kwargs)
-        
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            self.fields['holder'].choices = [(holder, holder) for holder in preference.stock_holders]
-            self.fields['holder'].help_text = "If holder is not listed, you must go to preference to add it"
-            
-    class Meta:
-        model = Stock
-        fields = ['holder', 'host_country', 'stock_type']
-
 class BusinessCreateForm(forms.ModelForm):
     # holder = forms.ChoiceField(choices=())
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
@@ -893,6 +836,209 @@ class ReCapitalizeForm(forms.Form):
             else:
                 cleaned_data['capital'] = capital
         return cleaned_data
+
+
+def stock_name_widgets(user):
+    """Suggestions for a holding's name and type from the user's existing ones."""
+    stocks = Stock.objects.filter(owner=user)
+    names = sorted(set(stocks.values_list('holder', flat=True)))
+    types = sorted(set(stocks.values_list('stock_type', flat=True)))
+    return (DatalistWidget(choices=[(n, n) for n in names]), DatalistWidget(choices=[(t, t) for t in types]))
+
+
+class StockCreateForm(forms.ModelForm):
+    """Add a holding: bought from savings, or one already owned."""
+    date_bought = forms.DateField(label='Date bought', initial=datetime.date.today,
+                                  widget=forms.DateInput(attrs={'type': 'date'}))
+    savings_account = None      # defined in __init__ (needs the user's accounts)
+
+    class Meta:
+        model = Stock
+        # date_bought is a plain date here (the model's is a datetime), so it stays off the instance
+        fields = ['holder', 'stock_type', 'units', 'unit_cost', 'host_country', 'description']
+        labels = {'holder': 'Name', 'stock_type': 'Type', 'unit_cost': 'Price per unit'}
+        help_texts = {'holder': 'The company or fund, e.g. FCMB.', 'stock_type': 'E.g. Shares, TFSA, a fund name.'}
+
+    def __init__(self, *args, **kwargs):
+        self.user = kwargs.pop('user')
+        savings_account = kwargs.pop('savings_account', None)
+        super().__init__(*args, **kwargs)
+        self.fields['holder'].widget, self.fields['stock_type'].widget = stock_name_widgets(self.user)
+        self.fields['savings_account'] = SavingsAccountField(
+            queryset=Saving.objects.filter(owner=self.user), required=False, label='Paid from',
+            empty_label='Not paid from savings (already owned)',
+            help_text='Units x price comes out of this account. Leave empty for a holding you already own.')
+        self.order_fields(['holder', 'stock_type', 'units', 'unit_cost', 'date_bought', 'savings_account'])
+        if savings_account is not None:
+            # The view swaps in its own location field, so preset through `initial`
+            self.initial.setdefault('savings_account', savings_account.pk)
+            self.initial.setdefault('unit_cost', [None, str(savings_account.value.currency)])
+            self.initial.setdefault('host_country', savings_account.host_country)
+
+    def clean(self):
+        cleaned_data = super().clean()
+        price, units = cleaned_data.get('unit_cost'), cleaned_data.get('units')
+        savings = cleaned_data.get('savings_account')
+        if price is None or units is None:
+            return cleaned_data
+        if price.amount <= 0:
+            self.add_error('unit_cost', 'Enter a price above zero.')
+        elif units <= 0:
+            self.add_error('units', 'Enter at least one unit.')
+        elif savings is not None:
+            if savings.value.currency != price.currency:
+                self.add_error('savings_account', f'Choose an account in {price.currency}.')
+            elif savings.value < price * units:
+                self.add_error('savings_account', f'Insufficient funds: {price * units} needed, '
+                                                  f'{savings.holder} has {savings.value}.')
+        return cleaned_data
+
+
+class StockUpdateForm(forms.ModelForm):
+    """Edit the details. Units and prices change through buy, sell and price updates so
+    the ledger keeps track of them."""
+
+    class Meta:
+        model = Stock
+        fields = ['holder', 'stock_type', 'host_country', 'description']
+        labels = {'holder': 'Name', 'stock_type': 'Type'}
+
+    def __init__(self, *args, **kwargs):
+        user = kwargs.pop('user')
+        kwargs.pop('stock', None)
+        super().__init__(*args, **kwargs)
+        self.fields['holder'].widget, self.fields['stock_type'].widget = stock_name_widgets(user)
+
+
+class StockFormMixin:
+    """Forms for one holding: amounts are in its currency, cash moves through the owner's
+    savings accounts in that currency."""
+
+    def __init__(self, *args, **kwargs):
+        self.stock = kwargs.pop('stock')
+        self.user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        self.currency = self.stock.unit_cost.currency
+        if 'savings_account' in self.fields:
+            qs = Saving.objects.filter(owner=self.user, value_currency=self.currency)
+            self.fields['savings_account'].queryset = qs
+            self.fields['savings_account'].initial = qs.first()
+
+    def money(self, name):
+        value = self.cleaned_data.get(name)
+        return None if value is None else Money(value, self.currency)
+
+
+class StockBuyForm(StockFormMixin, forms.Form):
+    units = forms.IntegerField(min_value=1)
+    price = amount_field(label='Price per unit')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid from')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['price'].initial = self.stock.unit_price.amount
+        self.fields['price'].help_text = f'In {self.currency}. Units x price comes out of savings.'
+
+    def clean_price(self):
+        return self.money('price')
+
+    def clean(self):
+        cleaned_data = super().clean()
+        units, price, savings = (cleaned_data.get(k) for k in ('units', 'price', 'savings_account'))
+        if units and price and savings and savings.value < price * units:
+            self.add_error('units', f'Insufficient funds: {price * units} needed, {savings.holder} has {savings.value}.')
+        return cleaned_data
+
+
+class StockSellForm(StockFormMixin, forms.Form):
+    units = forms.IntegerField(min_value=1)
+    proceeds = amount_field(label='Amount received', help_text='After fees.')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['units'].initial = self.stock.units
+        self.fields['units'].help_text = f'Of {self.stock.units} held. Selling them all closes the holding.'
+        self.fields['proceeds'].initial = self.stock.value().amount
+        self.fields['proceeds'].help_text = (f'In {self.currency}, after fees. At {self.stock.unit_price} a unit, '
+                                             f'all units are worth {self.stock.value()}.')
+
+    def clean_units(self):
+        units = self.cleaned_data['units']
+        if units > self.stock.units:
+            raise ValidationError(f'Only {self.stock.units} units are held.')
+        return units
+
+    def clean_proceeds(self):
+        return self.money('proceeds')
+
+
+class StockDividendForm(StockFormMixin, forms.Form):
+    amount = amount_field()
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def clean_amount(self):
+        return self.money('amount')
+
+
+class StockPriceForm(StockFormMixin, forms.Form):
+    price = amount_field(label='Price per unit')
+    timestamp = date_time_field()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['price'].help_text = f'In {self.currency}. It is now {self.stock.unit_price}.'
+
+    def clean_price(self):
+        price = self.money('price')
+        if price == self.stock.unit_price:
+            raise ValidationError('That is the current price.')
+        return price
+
+
+class StockReverseForm(StockFormMixin, forms.Form):
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200, help_text='Why the entry is being undone.')
+
+    def __init__(self, *args, **kwargs):
+        self.entry = kwargs.pop('entry')
+        super().__init__(*args, **kwargs)
+
+    def clean_timestamp(self):
+        timestamp = self.cleaned_data['timestamp']
+        if timestamp < self.entry.timestamp:
+            raise ValidationError(f'The reversal cannot be dated before the entry '
+                                  f'({timezone.localtime(self.entry.timestamp):%Y-%m-%d %H:%M}).')
+        return timestamp
+
+
+class StockPricesForm(forms.Form):
+    """Update the price of every holding at once: one field per holding."""
+    timestamp = date_time_field('Prices as of')
+
+    def __init__(self, *args, **kwargs):
+        self.stocks = list(kwargs.pop('stocks'))
+        super().__init__(*args, **kwargs)
+        for stock in self.stocks:
+            self.fields[f'price_{stock.pk}'] = forms.DecimalField(
+                label=f'{stock} ({stock.units} units)', max_digits=12, decimal_places=2,
+                min_value=Decimal('0.01'), initial=stock.unit_price.amount, widget=forms.NumberInput(),
+                help_text=f'{stock.unit_cost.currency}')
+
+    def changed_prices(self):
+        """[(stock, new price)] for holdings whose price was changed."""
+        changes = []
+        for stock in self.stocks:
+            price = Money(self.cleaned_data[f'price_{stock.pk}'], stock.unit_price.currency)
+            if price != stock.unit_price:
+                changes.append((stock, price))
+        return changes
 
 
 class LiabilityCreateForm(forms.ModelForm):

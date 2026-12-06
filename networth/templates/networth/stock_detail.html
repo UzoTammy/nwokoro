@@ -1,45 +1,96 @@
 {% extends 'core/base.html' %}
-{% load custom_tag %}
 
 {% block content %}
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark fixed-top">
-    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
-        aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
-        <span class="navbar-toggler-icon"></span>
-    </button>
-    <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
-        <div class="navbar-nav mr-auto">
-        </div>
-        <div class="navbar-nav">
-            <a class="nav-link" href="{% url 'stock-list' %}" title="Close" aria-label="Close"><i class="fa fa-times-circle text-danger"></i></a>
-        </div>
-    </div>
-</nav>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>
+                {{object.holder}} <small class="text-muted">{{object.stock_type}}</small>
+                {% if object.is_active %}<span class="badge badge-success">Held</span>
+                {% else %}<span class="badge badge-secondary">Sold</span>{% endif %}
+            </h3>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
 
-<div class="container mt-5">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-8">
-            <h3>{{object}}</h3>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Holder<span class="float-right">{{object.holder}}</span></li>
-                <li class="list-group-item">Value<span class="float-right">{{object.value}}</span></li>
-                <li class="list-group-item">Units<span class="float-right">{{object.units}}</span></li>
-                <li class="list-group-item">Unit Cost<span class="float-right">{{object.unit_cost}}</span></li>
-                <li class="list-group-item">Current Price<span class="float-right">{{object.unit_price}}</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                <li class="list-group-item">Type<span class="float-right">{{object.stock_type}}</span></li>
-                <li class="list-group-item">Purchase Date<span class="float-right">{{object.date_bought.date}}</span></li>
-                <hr>
-              </ul>
             <div class="row">
-                <div class="col">
-                    <a class="btn btn-outline-dark" href="{% url 'networth-stock-update' object.pk %}">Update</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-stock-update' object.pk %}">Terminate</a>
-                    
-                    <a class="btn btn-outline-dark float-right" href="{% url 'networth-home' %}">Back</a>
-                    
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Value<span class="float-right font-weight-bold">{{object.value}}</span></li>
+                        <li class="list-group-item">Units<span class="float-right">{{object.units}}</span></li>
+                        <li class="list-group-item">Price<span class="float-right">{{object.unit_price}} <small class="text-muted">as of {{price_date|date:"Y-m-d"}}</small></span></li>
+                        <li class="list-group-item">Average cost<span class="float-right">{{object.unit_cost}}</span></li>
+                        {% if object.is_active %}
+                        {% with gain=object.gain pct=object.gain_pct %}
+                        <li class="list-group-item">Unrealised gain
+                            <span class="float-right {% if gain.amount < 0 %}text-danger{% elif gain.amount > 0 %}text-success{% endif %}">{{gain}}{% if pct is not None %} ({{pct}}%){% endif %}</span></li>
+                        {% endwith %}
+                        {% endif %}
+                        <li class="list-group-item">First bought<span class="float-right">{{object.date_bought|date:"Y-m-d"}}</span></li>
+                        {% if object.date_sold %}<li class="list-group-item">Sold<span class="float-right">{{object.date_sold|date:"Y-m-d"}}</span></li>{% endif %}
+                        <li class="list-group-item">Location<span class="float-right">{{object.host_country}}</span></li>
+                    </ul>
+                </div>
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Dividends {{year}}<span class="float-right">{{income_year.dividends}}</span></li>
+                        <li class="list-group-item">Realised gains {{year}}<span class="float-right">{{income_year.realised}}</span></li>
+                        <li class="list-group-item font-weight-bold">Earned {{year}}<span class="float-right">{{income_year.total}}</span></li>
+                        <li class="list-group-item">Dividends, all time<span class="float-right">{{income_all.dividends}}</span></li>
+                        <li class="list-group-item">Realised gains, all time<span class="float-right">{{income_all.realised}}</span></li>
+                    </ul>
                 </div>
             </div>
+
+            <div class="my-3">
+                {% if object.is_active %}
+                <a class="btn btn-dark" href="{% url 'networth-stock-price' object.pk %}">Update Price</a>
+                <a class="btn btn-outline-dark" href="{% url 'networth-stock-buy' object.pk %}">Buy More</a>
+                <a class="btn btn-outline-dark" href="{% url 'networth-stock-dividend' object.pk %}">Dividend</a>
+                <a class="btn btn-outline-danger" href="{% url 'networth-stock-sell' object.pk %}">Sell</a>
+                {% endif %}
+                <a class="btn btn-outline-dark" href="{% url 'networth-stock-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'stock-list' %}">Back</a>
+            </div>
+
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Kind</th>
+                            <th>Description</th>
+                            <th class="text-right">Amount</th>
+                            <th class="text-right">Units</th>
+                            <th class="text-right">Value</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in ledger %}
+                        <tr>
+                            <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{row.entry.get_kind_display}}</td>
+                            <td>{{row.entry.description}}{% if row.entry.reversed_by %} <span class="badge badge-secondary">reversed</span>{% endif %}</td>
+                            <td class="text-right">{{row.entry.amount}}</td>
+                            <td class="text-right">{{row.units}}</td>
+                            <td class="text-right">{{row.value}}</td>
+                            <td class="text-right">
+                                {% if reversible and row.entry.pk == reversible.pk %}
+                                <a class="small" href="{% url 'networth-stock-reverse' object.pk row.entry.pk %}">Reverse</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No transactions recorded.</p>
+            {% endif %}
+            {% if unaccounted %}
+            <p class="small text-muted">The units held differ from the transactions, from older changes made without a transaction.</p>
+            {% endif %}
         </div>
     </div>
 </div>
