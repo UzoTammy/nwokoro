@@ -57,7 +57,11 @@ RECENT_TRANSACTIONS_TOOL = {
     "description": (
         "Retrieve all financial transactions (DR/CR) across every asset class for the past N days. "
         "Use this when the user asks about recent activity, cash flow, what happened recently, "
-        "money movement, or transaction history. Default is 30 days."
+        "money movement, or transaction history. Default is 30 days. "
+        "Business entries also have a 'kind' saying what they were: Funding, Capital injection, "
+        "Capital withdrawal, Revaluation, Plow back, Profit distribution or Liquidation. A withdrawal "
+        "or distribution moves money to savings and is not a loss; a revaluation is unrealised; "
+        "an entry whose description starts 'Reversal of:' cancels an earlier one."
     ),
     "input_schema": {
         "type": "object",
@@ -251,10 +255,12 @@ def get_stocks() -> list[dict]:
 
 
 def get_businesses() -> list[dict]:
-    """Return all business holdings with capital value."""
+    """Return all business holdings with capital value, and for active ones how the
+    current financial year is going."""
     from networth.models import Business
-    return [
-        {
+    results = []
+    for b in Business.objects.select_related("owner").all():
+        row = {
             "owner": b.owner.email,
             "name": b.name,
             "shares": b.shares,
@@ -266,8 +272,15 @@ def get_businesses() -> list[dict]:
             "is_active": b.is_active,
             "description": b.description,
         }
-        for b in Business.objects.select_related("owner").all()
-    ]
+        if b.is_active:
+            periods = b.periods()
+            if periods:
+                year = periods[-1]
+                row["year_start"] = year.start.isoformat()
+                row["earnings_this_year"] = str(year.earnings.amount)
+                row["return_pct_this_year"] = str(year.return_pct) if year.return_pct is not None else None
+        results.append(row)
+    return results
 
 
 def get_fixed_assets() -> list[dict]:
@@ -388,7 +401,7 @@ def get_recent_transactions(days: int = 30) -> list[dict]:
 
     for model, category, name_fn in sources:
         for t in model.objects.filter(timestamp__gte=since).order_by("-timestamp"):
-            results.append({
+            row = {
                 "date":             t.timestamp.date().isoformat(),
                 "category":         category,
                 "name":             name_fn(t),
@@ -396,7 +409,10 @@ def get_recent_transactions(days: int = 30) -> list[dict]:
                 "amount":           str(t.amount.amount),
                 "currency":         t.amount_currency,
                 "description":      t.description,
-            })
+            }
+            if model is BusinessTransaction:
+                row["kind"] = t.get_kind_display()
+            results.append(row)
 
     results.sort(key=lambda x: x["date"], reverse=True)
     return results

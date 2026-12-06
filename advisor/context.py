@@ -67,9 +67,11 @@ def build_financial_context() -> str:
     lines += ["", "=== BUSINESSES ==="]
     for b in get_businesses():
         if b["is_active"]:
-            lines.append(
-                f"  {b['name']}: {b['shares']} shares @ {b['unit_cost']} {b['currency']} = {b['capital']}"
-            )
+            line = f"  {b['name']}: {b['shares']} shares @ {b['unit_cost']} {b['currency']} = {b['capital']}"
+            if b.get("year_start"):
+                line += (f" (year from {b['year_start']}: earnings so far {b['earnings_this_year']} {b['currency']}"
+                         + (f", return {b['return_pct_this_year']}%" if b["return_pct_this_year"] else "") + ")")
+            lines.append(line)
 
     lines += ["", "=== FIXED ASSETS ==="]
     for fa in get_fixed_assets():

@@ -129,3 +129,33 @@ class AdvisorOwnerTest(TestCase):
         strict.force_login(self.owner)
         self.assertEqual(self.post_json(BASE + 'chat/', {'question': 'Hi'}, client=strict).status_code, 403)
         self.assertEqual(strict.post(BASE + 'convs/').status_code, 403)
+
+
+class AdvisorBusinessDataTest(TestCase):
+    """The advisor can tell business entries apart and sees how each business is doing (#40)."""
+
+    def setUp(self):
+        from djmoney.money import Money
+        from django.utils import timezone
+        from networth.models import ExchangeRate, Saving
+        for currency, rate in (('USD', 1), ('CAD', 1.4), ('NGN', 1500)):
+            ExchangeRate.objects.create(base_currency='USD', target_currency=currency, rate=rate)
+        owner = make_user('owner@example.com', superuser=True)
+        self.saving = Saving.objects.create(owner=owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = self.saving.create_business(name='Biz', shares=10, unit_cost=Money(100, 'CAD'),
+                                                    date=timezone.localdate())
+        self.business.withdraw(Money(300, 'CAD'), self.saving, timezone.now())
+        self.business.distribute(Money(70, 'CAD'), self.saving, timezone.now())
+
+    def test_recent_business_transactions_say_what_they_were(self):
+        from advisor.tools import get_recent_transactions
+        rows = get_recent_transactions(days=1)
+        kinds = sorted(r['kind'] for r in rows if r['category'] == 'business')
+        self.assertEqual(kinds, ['Capital withdrawal', 'Funding', 'Profit distribution'])
+        self.assertTrue(all('kind' not in r for r in rows if r['category'] != 'business'))
+
+    def test_snapshot_shows_the_years_earnings(self):
+        from advisor.tools import get_businesses
+        [row] = get_businesses()
+        self.assertEqual((row['earnings_this_year'], row['return_pct_this_year']), ('70.00', '7.0'))
