@@ -15,6 +15,7 @@ from .stocks import (
 from .business import (
     BusinessListView, BusinessCreateView, BusinessDetailView,
     BusinessUpdateView, BusinessLiquidateView, BusinessWithdrawView, BusinessRevalueView,
+    BusinessPlowBackView, BusinessDistributeView,
     BusinessReCapitalizeView,
 )
 from .fixed_assets import (

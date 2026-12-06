@@ -793,10 +793,19 @@ class AggregatedAsset:
     
 
     def business(self):
-        """Capital and earnings (USD) of the businesses liquidated in the year, FY ending
-        31st December. A liquidated business is closed, so its capital is still the
-        capital it had when it was liquidated."""
+        """Capital (USD) of the businesses liquidated in the year, FY ending 31st December,
+        and the year's business earnings (USD): gains on those liquidations plus profit
+        plowed back or distributed. A liquidated business is closed, so its capital is
+        still the capital it had when it was liquidated (which already includes profit
+        plowed back in earlier years, so nothing is counted twice)."""
         business_sum, earning_sum = Money(0.0, 'USD'), Money(0.0, 'USD')
+
+        profits = BusinessTransaction.objects.filter(
+            user=self.owner, kind__in=[BusinessTransaction.PLOWBACK, BusinessTransaction.DIVIDEND])
+        if self.year is not None:
+            profits = profits.filter(timestamp__year=self.year)
+        for entry in profits:
+            earning_sum += Money(entry.amount.amount / exchange_rate(entry.amount.currency)[0].amount, 'USD')
 
         transactions = BusinessTransaction.objects.filter(
             user=self.owner, kind=BusinessTransaction.LIQUIDATE)

@@ -529,33 +529,64 @@ class Business(models.Model):
         self.owner.preference.business_holders = list(holders)
         self.owner.preference.save()
 
-    def plow_back(self, **form_data):
-        if form_data['plow_back_type'] == 'B' and form_data['price_units'] == '1':
-            raise ValueError('UserInputMismatch error occurred')
-        if (form_data['plow_back_type'] == 'P' or form_data['plow_back_type'] == 'S') and form_data['price_units'] != '1':
-            raise ValueError('UserInputMismatch error occurred')
-        capital = self.capital().amount
-        if form_data['price_amount'] == Decimal('0'):
-            new_shares = round((capital + form_data['units_amount'])/self.unit_cost.amount, 0)
-            self.shares = new_shares
-        elif form_data['units_amount'] == Decimal('0'):
-            new_price = round((capital + form_data['price_amount'])/self.shares, 2)
-            self.unit_cost = new_price
-        else:
-            new_shares = round((capital + form_data['units_amount'])/self.unit_cost.amount, 0)
-            new_price = round((capital + form_data['price_amount'])/new_shares, 2)
-            self.shares, self.unit_cost = new_shares, new_price
-        self.date = date(year=self.date.year+1, month=self.date.month, day=self.date.day)
-        self.save()
-        BusinessTransaction.objects.create(
-            user=self.owner,
-            business=self,
-            amount=Money(form_data['profit'], self.unit_cost.currency),
-            description=f'Plow back profit for {self.date.year-1} applied',
-            timestamp=datetime.combine(self.date, time()),
-            transaction_type='CR',
-            kind=BusinessTransaction.PLOWBACK,
-        )
+    def plow_back(self, profit: Money, timestamp):
+        """Close the current financial year by keeping its profit in the business: the unit
+        cost goes up (shares stay the same) and the business moves on to its next year.
+        Returns the new start date."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been liquidated')
+        if profit.amount <= 0:
+            raise ValueError('Profit to plow back must be more than zero')
+        if timestamp.date() < self.date:
+            raise ValueError(f'The year being closed started on {self.date}')
+        unit_cost = self.unit_cost_for(self.capital() + profit)
+
+        year_start = self.date
+        with db_transaction.atomic():
+            self.unit_cost = unit_cost
+            self.date = self.next_year_start()
+            self.save()
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=profit,
+                description=f'Plow back of profit for the year from {year_start}',
+                timestamp=timestamp,
+                transaction_type='CR',
+                kind=BusinessTransaction.PLOWBACK,
+            )
+        return self.date
+
+    def distribute(self, amount: Money, savings_account, timestamp, description=''):
+        """Pay profit out of the business into savings. Capital stays the same."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been liquidated')
+        if amount.amount <= 0:
+            raise ValueError('Amount must be more than zero')
+        if savings_account.owner_id != self.owner_id or savings_account.value.currency != amount.currency:
+            raise ValueError(f'Pay into one of your own {amount.currency} savings accounts')
+
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=amount,
+                description=f'Profit distribution from {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='DR',
+                kind=BusinessTransaction.DIVIDEND,
+            )
+            SavingsTransaction.objects.create(
+                user=self.owner,
+                savings=savings_account,
+                amount=amount,
+                description=f'Profit distribution from {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='CR'
+            )
+            savings_account.value += amount
+            savings_account.save()
 
     def liquidate(self, **form_data):
         """Close the business: pay capital +/- the profit or loss into a savings account and

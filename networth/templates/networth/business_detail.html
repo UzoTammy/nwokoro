@@ -37,6 +37,8 @@
                     {% if object.is_active %}
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-withdraw' object.pk %}">Withdraw</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-revalue' object.pk %}">Revalue</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-plow-back' object.pk %}">Plow Back</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-distribute' object.pk %}">Distribute Profit</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-liquidate' object.pk %}">Liquidate</a>
                     {% endif %}
                     {% if can_recapitalize %}

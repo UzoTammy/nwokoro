@@ -6,7 +6,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from ..locations import LocationChoicesMixin
 from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
-                     BusinessRevalueForm, ReCapitalizeForm)
+                     BusinessRevalueForm, BusinessPlowBackForm, BusinessDistributeForm, ReCapitalizeForm)
 from djmoney.money import Money
 
 from ..models import Saving, Business, FinancialData
@@ -205,6 +205,52 @@ class BusinessRevalueView(LoginRequiredMixin, OpenBusinessMixin, FormView):
         direction = 'up' if change.amount > 0 else 'down'
         messages.success(self.request, f'{business.name} revalued {direction} by {abs(change)} '
                                        f'to {business.capital()}.')
+        return super().form_valid(form)
+
+
+class BusinessPlowBackView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    """Close the financial year by keeping its profit in the business."""
+    template_name = 'networth/business_form.html'
+    form_class = BusinessPlowBackForm
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Plow Back Profit'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        profit = form.cleaned_data['profit']
+        next_start = business.plow_back(profit, form.cleaned_data['timestamp'])
+        messages.success(self.request, f'{profit} plowed back into {business.name}. Capital is now '
+                                       f'{business.capital()}, and its next year starts {next_start}.')
+        return super().form_valid(form)
+
+
+class BusinessDistributeView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    """Pay profit out of the business into savings without touching its capital."""
+    template_name = 'networth/business_form.html'
+    form_class = BusinessDistributeForm
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Distribute Profit'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        data = form.cleaned_data
+        business.distribute(data['amount'], data['savings_account'], data['timestamp'], data['description'])
+        messages.success(self.request, f"{data['amount']} of profit from {business.name} paid into "
+                                       f"{data['savings_account']}.")
         return super().form_valid(form)
 
 

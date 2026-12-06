@@ -404,33 +404,6 @@ class BusinessUpdateForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields['description'].required = False
 
-# class BusinessPlowBackForm(forms.Form):
-#     profit = forms.DecimalField(max_digits=12, decimal_places=2)
-#     plow_back_type = forms.ChoiceField(
-#         choices=[('P', 'Price'), ('S', 'Share'), ('B', 'Both')])
-#     price_units = forms.ChoiceField(
-#         label='Ratio(price:shares)', choices=[('1', '1'), ('1:1', '1:1'), ('1:2', '1:2'),('2:1', '2:1'), ('2:3', '2:3'), ('3:2', '3:2')])
-        
-#     def clean(self):
-#         if self.cleaned_data['plow_back_type'] == 'B' and self.cleaned_data['price_units'] == '1':
-#             raise ValidationError('Plow back type and ratio do not match')
-#         if (self.cleaned_data['plow_back_type'] == 'P' or self.cleaned_data['plow_back_type'] == 'S') and self.cleaned_data['price_units'] != '1':
-#             raise ValidationError('Plow back type and ratio do not match X')
-        
-#         if self.cleaned_data['price_units'] != '1':
-#             price_ratio, units_ratio = self.cleaned_data['price_units'].strip().split(':')
-#             price_ratio, units_ratio = Decimal(price_ratio), Decimal(units_ratio)
-#             total = price_ratio+units_ratio
-#             price_amount, units_amount = price_ratio/total * self.cleaned_data['profit'], units_ratio/total * self.cleaned_data['profit']
-#             self.cleaned_data['price_amount'], self.cleaned_data['units_amount'] = price_amount, units_amount
-#         else:
-#             if self.cleaned_data['plow_back_type'] == 'P':
-#                 self.cleaned_data['price_amount'] = self.cleaned_data['profit']
-#                 self.cleaned_data['units_amount'] = Decimal('0.0')
-#             else:
-#                self.cleaned_data['price_amount'] =  Decimal('0.0')
-#                self.cleaned_data['units_amount'] = self.cleaned_data['profit']
-        
 class BusinessLiquidateForm(forms.Form):
     savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Drop into')
     timestamp = forms.DateTimeField(
@@ -479,6 +452,24 @@ def whole_shares_error(amount, unit_cost, limit=None):
     options = [str(m) for m in options if m.amount > 0 and (limit is None or m.amount < limit.amount)]
     message = f'Capital moves in whole shares of {unit_cost}, so the amount must be a multiple of it.'
     return message + (f" Try {' or '.join(options)}." if options else '')
+
+
+def reachable_value_error(business, value, as_change=False):
+    """Changing the unit cost (shares fixed) can only reach values in steps of
+    shares x 0.01. Returns an error suggesting the nearest reachable values (or changes,
+    relative to the current capital, when `as_change`) if `value` isn't one."""
+    try:
+        business.unit_cost_for(value)
+        return None
+    except ValueError:
+        pass
+    step = business.shares * Decimal('0.01')
+    lower = (value.amount / business.shares).quantize(Decimal('0.01'), rounding=ROUND_DOWN) * business.shares
+    base = business.capital().amount if as_change else Decimal('0')
+    options = [Money(v - base, value.currency) for v in (lower, lower + step) if v - base > 0]
+    message = (f'The unit cost is kept to the cent, so with {business.shares} shares the value moves in steps of '
+               f'{Money(step, value.currency)}.')
+    return message + (f" Try {' or '.join(str(o) for o in options)}." if options else '')
 
 
 class BusinessWithdrawForm(forms.Form):
@@ -546,16 +537,72 @@ class BusinessRevalueForm(forms.Form):
             raise ValidationError('A business worth nothing should be liquidated instead.')
         if value == business.capital():
             raise ValidationError(f'That is the current value ({value}).')
-        try:
-            business.unit_cost_for(value)
-        except ValueError:
-            step = business.shares * Decimal('0.01')
-            lower = (value.amount / business.shares).quantize(Decimal('0.01'), rounding=ROUND_DOWN) * business.shares
-            options = [Money(v, value.currency) for v in (lower, lower + step) if v > 0]
-            raise ValidationError(
-                f'The unit cost is kept to the cent, so with {business.shares} shares the value moves in steps of '
-                f"{Money(step, value.currency)}. Try {' or '.join(str(o) for o in options)}.")
+        error = reachable_value_error(business, value)
+        if error:
+            raise ValidationError(error)
         return value
+
+
+class BusinessPlowBackForm(forms.Form):
+    profit = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(),
+                                label='Profit to keep in the business')
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        business = self.business
+        step = Money(business.shares * Decimal('0.01'), business.unit_cost.currency)
+        self.fields['profit'].help_text = (
+            f'Closes the year that started {business.date}; the business then starts its next year on '
+            f'{business.next_year_start()}. The unit cost goes up, so with {business.shares} shares the '
+            f'profit moves in steps of {step}. Pay out the rest with Distribute profit.')
+
+    def clean_profit(self):
+        business = self.business
+        profit = Money(self.cleaned_data['profit'], business.unit_cost.currency)
+        if profit.amount <= 0:
+            raise ValidationError('Profit must be more than zero.')
+        error = reachable_value_error(business, business.capital() + profit, as_change=True)
+        if error:
+            raise ValidationError(error)
+        return profit
+
+    def clean_timestamp(self):
+        timestamp = self.cleaned_data['timestamp']
+        if timestamp.date() < self.business.date:
+            raise ValidationError(f'The year being closed started on {self.business.date}.')
+        return timestamp
+
+
+class BusinessDistributeForm(forms.Form):
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
+                                widget=forms.NumberInput())
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Pay into')
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        currency = self.business.unit_cost.currency
+        qs = Saving.objects.filter(owner=user, value_currency=currency)
+        self.fields['savings_account'].queryset = qs
+        self.fields['savings_account'].initial = qs.first()
+        self.fields['amount'].help_text = f'Profit paid out, in {currency}. The capital stays the same.'
+
+    def clean_amount(self):
+        return Money(self.cleaned_data['amount'], self.business.unit_cost.currency)
 
 
 class ReCapitalizeForm(forms.Form):

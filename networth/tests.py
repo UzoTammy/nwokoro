@@ -1,5 +1,6 @@
 """Per-user asset locations (networth/locations.py and the Preferences page)."""
 import datetime
+from decimal import Decimal
 from importlib import import_module
 
 from django.contrib.auth import get_user_model
@@ -660,3 +661,83 @@ class BusinessRevalueTest(TestCase):
         self.assertRedirects(self.revalue('900'), detail)
         with self.assertRaises(ValueError):
             self.business.revalue(Money(900, 'CAD'), timezone.now(), 'x')
+
+
+class BusinessProfitTest(TestCase):
+    """Keeping profit in the business (plow back) or paying it out (distribute) (#35)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=12,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA',
+                                                date=datetime.date(2025, 1, 1))
+        self.plow_url = reverse('networth-business-plow-back', args=[self.business.pk])
+        self.distribute_url = reverse('networth-business-distribute', args=[self.business.pk])
+        self.detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def plow_back(self, profit, when='2025-12-31T17:00'):
+        return self.client.post(self.plow_url, {'profit': profit, 'timestamp': when})
+
+    def distribute(self, amount, savings=None):
+        return self.client.post(self.distribute_url, {'amount': amount, 'savings_account': (savings or self.saving).pk,
+                                                      'timestamp': '2025-12-31T17:00', 'description': 'Year end'})
+
+    def test_plow_back_raises_unit_cost_and_moves_to_the_next_year(self):
+        self.assertRedirects(self.plow_back('240'), self.detail)
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+        self.assertEqual((self.business.shares, self.business.unit_cost, self.business.date),
+                         (12, Money(120, 'CAD'), datetime.date(2026, 1, 1)))
+        self.assertEqual(self.saving.value, Money(5000, 'CAD'))
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type, entry.amount),
+                         (BusinessTransaction.PLOWBACK, 'CR', Money(240, 'CAD')))
+        self.assertIn('2025-01-01', entry.description)
+
+    def test_plow_back_must_be_reachable_exactly(self):
+        response = self.plow_back('100')          # 1300 / 12 shares isn't a whole cent
+        errors = ' '.join(response.context['form'].errors['profit'])
+        self.assertIn('CA$99.96', errors)
+        self.assertIn('CA$100.08', errors)
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.date, datetime.date(2025, 1, 1))
+
+    def test_plow_back_cannot_be_dated_before_the_year_started(self):
+        response = self.plow_back('240', when='2024-12-31T17:00')
+        self.assertIn('timestamp', response.context['form'].errors)
+
+    def test_distribution_pays_savings_and_leaves_capital_alone(self):
+        self.assertRedirects(self.distribute('333.33'), self.detail)
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+        self.assertEqual(self.business.capital(), Money(1200, 'CAD'))
+        self.assertEqual(self.saving.value, Money(Decimal('5333.33'), 'CAD'))
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type), (BusinessTransaction.DIVIDEND, 'DR'))
+        self.assertEqual(self.business.ledger()[-1]['change'], Money(0, 'CAD'))     # no capital change
+        self.assertTrue(SavingsTransaction.objects.filter(savings=self.saving, transaction_type='CR').exists())
+
+    def test_distribution_only_into_own_account(self):
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other Bank',
+                                      host_country='CA', value=Money(10, 'CAD'))
+        self.assertIn('savings_account', self.distribute('100', other).context['form'].errors)
+        with self.assertRaises(ValueError):
+            self.business.distribute(Money(100, 'CAD'), other, timezone.now())
+
+    def test_closed_business_refuses_both(self):
+        self.business.is_active = False
+        self.business.save()
+        self.assertRedirects(self.plow_back('240'), self.detail)
+        self.assertRedirects(self.distribute('100'), self.detail)
+
+    def test_earnings_report_counts_retained_and_distributed_profit(self):
+        self.plow_back('240')                     # CAD 240 = USD (240 / 1.4)
+        self.distribute('140')                    # CAD 140 = USD 100
+        capital, earnings = AggregatedAsset(self.owner, 2025).business()
+        self.assertEqual(capital, Money(0, 'USD'))          # nothing liquidated
+        self.assertEqual(earnings.amount.quantize(Decimal('0.01')), Decimal('271.43'))
+        self.assertEqual(AggregatedAsset(self.owner, 2026).business()[1], Money(0, 'USD'))
