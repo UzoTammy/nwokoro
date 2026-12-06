@@ -683,6 +683,44 @@ class Business(models.Model):
             savings_account.value += amount
             savings_account.save()
 
+    def inject(self, amount: Money, savings_account, timestamp, description=''):
+        """Put more capital into the business from a savings account. Shares go up;
+        the unit cost stays the same."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been liquidated')
+        shares = self.shares_for(amount)
+        if savings_account.owner_id != self.owner_id or savings_account.value.currency != amount.currency:
+            raise ValueError(f'Fund it from one of your own {amount.currency} savings accounts')
+        if savings_account.value < amount:
+            raise ValueError(f'Insufficient funds in {savings_account}')
+
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self.shares += shares
+            self.save()
+
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=amount,
+                description=f'Capital injection into {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='CR',
+                kind=BusinessTransaction.INJECT,
+            )
+
+            SavingsTransaction.objects.create(
+                user=self.owner,
+                savings=savings_account,
+                amount=amount,
+                description=f'Capital injection into {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='DR'
+            )
+
+            savings_account.value -= amount
+            savings_account.save()
+
     def unit_cost_for(self, value: Money) -> Money:
         """Unit cost that makes the capital exactly `value` with the current shares. The
         unit cost is stored to the cent, so not every value can be reached."""

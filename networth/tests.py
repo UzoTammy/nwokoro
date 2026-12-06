@@ -741,3 +741,79 @@ class BusinessProfitTest(TestCase):
         self.assertEqual(capital, Money(0, 'USD'))          # nothing liquidated
         self.assertEqual(earnings.amount.quantize(Decimal('0.01')), Decimal('271.43'))
         self.assertEqual(AggregatedAsset(self.owner, 2026).business()[1], Money(0, 'USD'))
+
+
+class BusinessInjectTest(TestCase):
+    """Adding capital to an active business from savings (#36)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.url = reverse('networth-business-inject', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def inject(self, amount, savings=None):
+        return self.client.post(self.url, {'amount': amount, 'savings_account': (savings or self.saving).pk,
+                                           'timestamp': '2026-12-01T09:00', 'description': 'New oven'})
+
+    def amount_errors(self, response):
+        self.assertEqual(response.status_code, 200)
+        return ' '.join(response.context['form'].errors.get('amount', []))
+
+    def test_injection_moves_savings_into_capital(self):
+        before = networth_by_currency('CAD', self.owner)
+        response = self.inject('300')
+        self.assertRedirects(response, reverse('networth-business-detail', args=[self.business.pk]))
+
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+        self.assertEqual((self.business.shares, self.business.unit_cost), (13, Money(100, 'CAD')))
+        self.assertEqual(self.saving.value, Money(4700, 'CAD'))
+        self.assertEqual(networth_by_currency('CAD', self.owner), before)
+
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type, entry.amount),
+                         (BusinessTransaction.INJECT, 'CR', Money(300, 'CAD')))
+        self.assertIn('New oven', entry.description)
+        self.assertTrue(SavingsTransaction.objects.filter(savings=self.saving, transaction_type='DR',
+                                                          amount=Money(300, 'CAD')).exists())
+        self.assertEqual(self.business.ledger()[-1]['change'], Money(300, 'CAD'))
+        self.assertContains(self.client.get(reverse('networth-business-detail', args=[self.business.pk])),
+                            'Capital injection')
+
+    def test_amount_must_be_whole_shares_and_affordable(self):
+        errors = self.amount_errors(self.inject('250'))
+        self.assertIn('CA$200.00', errors)
+        self.assertIn('CA$300.00', errors)
+        self.assertIn('Insufficient', self.amount_errors(self.inject('5100')))
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.shares, 10)
+
+    def test_closed_business_is_refused(self):
+        self.business.is_active = False
+        self.business.save()
+        detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.assertRedirects(self.client.get(self.url), detail)
+        self.assertRedirects(self.inject('300'), detail)
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(5000, 'CAD'))
+
+    def test_only_own_accounts_in_the_business_currency(self):
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other Bank',
+                                      host_country='CA', value=Money(10000, 'CAD'))
+        naira = Saving.objects.create(owner=self.owner, holder='Naira Bank', host_country='NG',
+                                      value=Money(10000, 'NGN'))
+        form = self.client.get(self.url).context['form']
+        self.assertQuerySetEqual(form.fields['savings_account'].queryset, [self.saving])
+        for account in (other, naira):
+            self.assertIn('savings_account', self.inject('300', account).context['form'].errors)
+        with self.assertRaises(ValueError):
+            self.business.inject(Money(300, 'CAD'), other, timezone.now())
+
+    def test_injection_is_not_counted_as_earnings(self):
+        self.inject('300')
+        self.assertEqual(AggregatedAsset(self.owner, 2026).business(), (Money(0, 'USD'), Money(0, 'USD')))

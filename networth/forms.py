@@ -511,6 +511,47 @@ class BusinessWithdrawForm(forms.Form):
         return amount
 
 
+class BusinessInjectForm(forms.Form):
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
+                                widget=forms.NumberInput())
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Take from')
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+
+        unit_cost = self.business.unit_cost
+        qs = Saving.objects.filter(owner=user, value_currency=unit_cost.currency)
+        self.fields['savings_account'].queryset = qs
+        self.fields['savings_account'].initial = qs.first()
+        self.fields['amount'].help_text = (
+            f'In {unit_cost.currency}, a whole multiple of the unit cost ({unit_cost}). '
+            f'Capital is {self.business.capital()}.')
+
+    def clean(self):
+        cleaned_data = super().clean()
+        amount, savings = cleaned_data.get('amount'), cleaned_data.get('savings_account')
+        if amount is None:
+            return cleaned_data
+
+        amount = Money(amount, self.business.unit_cost.currency)
+        error = whole_shares_error(amount, self.business.unit_cost)
+        if error:
+            self.add_error('amount', error)
+        elif savings and amount > savings.value:
+            self.add_error('amount', f'Insufficient funds: {savings} has {savings.value}.')
+        else:
+            cleaned_data['amount'] = amount
+        return cleaned_data
+
+
 class BusinessRevalueForm(forms.Form):
     new_value = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(),
                                    label='New value')

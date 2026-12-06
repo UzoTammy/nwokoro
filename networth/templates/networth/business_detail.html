@@ -35,6 +35,7 @@
                 <div class="col">
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-update' object.pk %}">Update</a>
                     {% if object.is_active %}
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-inject' object.pk %}">Add Capital</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-withdraw' object.pk %}">Withdraw</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-revalue' object.pk %}">Revalue</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-plow-back' object.pk %}">Plow Back</a>

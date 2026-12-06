@@ -14,7 +14,7 @@ from .stocks import (
 )
 from .business import (
     BusinessListView, BusinessCreateView, BusinessDetailView,
-    BusinessUpdateView, BusinessLiquidateView, BusinessWithdrawView, BusinessRevalueView,
+    BusinessUpdateView, BusinessLiquidateView, BusinessWithdrawView, BusinessInjectView, BusinessRevalueView,
     BusinessPlowBackView, BusinessDistributeView,
     BusinessReCapitalizeView,
 )

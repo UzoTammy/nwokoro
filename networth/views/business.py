@@ -6,7 +6,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from ..locations import LocationChoicesMixin
 from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
-                     BusinessRevalueForm, BusinessPlowBackForm, BusinessDistributeForm, ReCapitalizeForm)
+                     BusinessInjectForm, BusinessRevalueForm, BusinessPlowBackForm, BusinessDistributeForm,
+                     ReCapitalizeForm)
 from djmoney.money import Money
 
 from ..models import Saving, Business, FinancialData
@@ -180,6 +181,29 @@ class BusinessWithdrawView(LoginRequiredMixin, OpenBusinessMixin, FormView):
         data = form.cleaned_data
         business.withdraw(data['amount'], data['savings_account'], data['timestamp'], data['description'])
         messages.success(self.request, f"{data['amount']} withdrawn from {business.name} into "
+                                       f"{data['savings_account']}. Capital is now {business.capital()}.")
+        return super().form_valid(form)
+
+
+class BusinessInjectView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    """Put more capital into an active business from savings."""
+    template_name = 'networth/business_form.html'
+    form_class = BusinessInjectForm
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Add Capital'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        data = form.cleaned_data
+        business.inject(data['amount'], data['savings_account'], data['timestamp'], data['description'])
+        messages.success(self.request, f"{data['amount']} added to {business.name} from "
                                        f"{data['savings_account']}. Capital is now {business.capital()}.")
         return super().form_valid(form)
 
