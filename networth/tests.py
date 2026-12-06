@@ -875,3 +875,74 @@ class BusinessCreateTest(TestCase):
     def test_insufficient_funds_and_currency_mismatch(self):
         self.assertIn('Insufficient', str(self.create(shares='60').context['form'].non_field_errors()))
         self.assertIn('Currency mismatch', str(self.create(unit_cost_1='NGN').context['form'].non_field_errors()))
+
+
+class BusinessPerformanceTest(TestCase):
+    """Per-year performance worked out from the ledger, and across linked years (#38)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.business = self.saving.create_business(name='Biz', shares=10, unit_cost=Money(100, 'CAD'),
+                                                    date=datetime.date(2025, 1, 1))
+        self.client.force_login(self.owner)
+
+    @staticmethod
+    def at(month, day, year=2025):
+        return timezone.make_aware(datetime.datetime(year, month, day, 12))
+
+    def test_a_full_year(self):
+        b = self.business
+        b.inject(Money(200, 'CAD'), self.saving, self.at(2, 1))                 # 12 shares
+        b.withdraw(Money(100, 'CAD'), self.saving, self.at(3, 1))               # 11 shares, capital 1100
+        b.revalue(Money(1089, 'CAD'), self.at(4, 1), 'Stock write-off')        # -11, unit cost 99
+        b.distribute(Money(50, 'CAD'), self.saving, self.at(6, 1))
+        b.liquidate(savings_account=self.saving, return_type='P', value=Money(100, 'CAD'),
+                    timestamp=self.at(12, 31))                                   # payout 1189
+
+        [p] = b.periods()
+        self.assertEqual((p.start, p.end, p.liquidated), (datetime.date(2025, 1, 1), datetime.date(2025, 12, 31), True))
+        self.assertEqual((p.funded, p.added, p.withdrawn, p.revaluation),
+                         (Money(1000, 'CAD'), Money(200, 'CAD'), Money(100, 'CAD'), Money(-11, 'CAD')))
+        self.assertEqual((p.paid_out, p.exit_gain, p.earnings), (Money(50, 'CAD'), Money(100, 'CAD'), Money(150, 'CAD')))
+        self.assertEqual(p.capital_in, Money(1200, 'CAD'))
+        self.assertEqual(p.return_pct, Decimal('12.5'))
+        self.assertEqual(p.closing, Money(0, 'CAD'))
+
+        usd = AggregatedAsset(self.owner, 2025).business()[1]                    # same earnings, in USD
+        self.assertEqual(usd.amount.quantize(Decimal('0.01')), (Decimal(150) / Decimal('1.4')).quantize(Decimal('0.01')))
+
+    def test_plow_back_closes_a_year_and_the_row_carries_on(self):
+        self.business.plow_back(Money(200, 'CAD'), self.at(12, 31))               # unit cost 120, next year 2026
+        first, second = self.business.periods()
+        self.assertEqual((first.start, first.end, first.kept, first.return_pct),
+                         (datetime.date(2025, 1, 1), datetime.date(2025, 12, 31), Money(200, 'CAD'), Decimal('20.0')))
+        self.assertEqual((second.start, second.end, second.opening, second.capital_in),
+                         (datetime.date(2026, 1, 1), None, Money(1200, 'CAD'), Money(1200, 'CAD')))
+        self.assertEqual(second.earnings, Money(0, 'CAD'))
+
+    def test_history_follows_recapitalized_years(self):
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(300, 'CAD'),
+                                timestamp=self.at(12, 31))
+        self.saving.refresh_from_db()
+        new = self.business.re_capitalize(self.saving, Money(1300, 'CAD'), datetime.date(2026, 1, 1))
+        new.distribute(Money(130, 'CAD'), self.saving, self.at(6, 30, 2026))
+
+        for business in (self.business, new):
+            history = business.history()
+            self.assertEqual([(p.start, p.earnings) for p in history],
+                             [(datetime.date(2025, 1, 1), Money(300, 'CAD')),
+                              (datetime.date(2026, 1, 1), Money(130, 'CAD'))])
+
+        page = self.client.get(reverse('networth-business-detail', args=[new.pk]))
+        self.assertContains(page, 'All years')
+        self.assertContains(page, 'CA$430.00')            # total earnings
+        self.assertContains(page, '10.0%')                # 130 / 1300 this year
+
+    def test_detail_page_shows_performance(self):
+        page = self.client.get(reverse('networth-business-detail', args=[self.business.pk]))
+        self.assertContains(page, 'Performance')
+        self.assertContains(page, '0.0%')
+        self.assertNotContains(page, 'All years')         # only one year so far

@@ -1,4 +1,5 @@
 from babel.numbers import format_percent
+from dataclasses import dataclass, field
 from decimal import Decimal
 from django.db import models, transaction as db_transaction
 from djmoney.models.fields import MoneyField
@@ -501,6 +502,55 @@ class Stock(models.Model):
         """
 
 
+def shift_years(day, years):
+    """`day` moved by whole years; 29 Feb becomes 28 Feb in a non-leap year."""
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:
+        return day.replace(year=day.year + years, day=28)
+
+
+@dataclass
+class BusinessPeriod:
+    """One financial year of a business, worked out from its ledger. All amounts are in
+    the business's currency."""
+    business: 'Business'
+    start: date
+    opening: Money                  # capital carried in from the year before (plow back)
+    end: date | None = None         # date of the plow back or liquidation that closed it
+    funded: Money = None            # FUND: money the business started with
+    added: Money = None             # INJECT
+    withdrawn: Money = None         # WITHDRAW
+    revaluation: Money = None       # net REVALUE (unrealised, not earnings)
+    kept: Money = None              # PLOWBACK: profit kept in the business
+    paid_out: Money = None          # DIVIDEND: profit paid into savings
+    exit_gain: Money = None         # liquidation payout minus the capital just before it
+    closing: Money = None
+    liquidated: bool = False
+
+    def __post_init__(self):
+        zero = Money(0, self.opening.currency)
+        for name in ('funded', 'added', 'withdrawn', 'revaluation', 'kept', 'paid_out', 'exit_gain', 'closing'):
+            if getattr(self, name) is None:
+                setattr(self, name, zero)
+
+    @property
+    def capital_in(self):
+        """Capital the year had to work with: carried in, plus money put in."""
+        return self.opening + self.funded + self.added
+
+    @property
+    def earnings(self):
+        return self.kept + self.paid_out + self.exit_gain
+
+    @property
+    def return_pct(self):
+        """Earnings as a percentage of capital_in, to one decimal place."""
+        if self.capital_in.amount <= 0:
+            return None
+        return (self.earnings.amount / self.capital_in.amount * 100).quantize(Decimal('0.1'))
+
+
 class Business(models.Model):
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
     name = models.CharField(max_length=100)
@@ -781,6 +831,63 @@ class Business(models.Model):
             capital += change
             rows.append({'entry': entry, 'change': change, 'capital': capital})
         return rows
+
+    def periods(self):
+        """This row's financial years, oldest first. A plow back closes a year and the
+        same row carries on into the next; a liquidation closes the last one."""
+        ledger = self.ledger()
+        currency = self.unit_cost.currency
+        plow_backs = sum(1 for row in ledger if row['entry'].kind == BusinessTransaction.PLOWBACK)
+        period = BusinessPeriod(self, shift_years(self.date, -plow_backs), Money(0, currency))
+        periods, capital = [], Money(0, currency)
+        local = timezone.get_default_timezone()
+
+        for row in ledger:
+            if period is None:
+                break
+            entry, kind = row['entry'], row['entry'].kind
+            if kind == BusinessTransaction.FUND:
+                period.funded += entry.amount
+            elif kind == BusinessTransaction.INJECT:
+                period.added += entry.amount
+            elif kind == BusinessTransaction.WITHDRAW:
+                period.withdrawn += entry.amount
+            elif kind == BusinessTransaction.REVALUE:
+                period.revaluation += row['change']
+            elif kind == BusinessTransaction.DIVIDEND:
+                period.paid_out += entry.amount
+            elif kind == BusinessTransaction.PLOWBACK:
+                period.kept += entry.amount
+            elif kind == BusinessTransaction.LIQUIDATE:
+                period.exit_gain += entry.amount + row['change']   # payout - capital before it
+            capital = row['capital']
+
+            if kind in (BusinessTransaction.PLOWBACK, BusinessTransaction.LIQUIDATE):
+                period.end = entry.timestamp.astimezone(local).date()
+                period.closing = capital
+                period.liquidated = kind == BusinessTransaction.LIQUIDATE
+                periods.append(period)
+                period = (BusinessPeriod(self, shift_years(period.start, 1), capital)
+                          if kind == BusinessTransaction.PLOWBACK else None)
+
+        if period is not None:
+            period.closing = capital
+            periods.append(period)
+        return periods
+
+    def year_chain(self):
+        """Every row of this business, first year to last, following the re-capitalization links."""
+        first = self
+        while first.previous_id:
+            first = first.previous
+        chain = [first]
+        while hasattr(chain[-1], 'next_year'):
+            chain.append(chain[-1].next_year)
+        return chain
+
+    def history(self):
+        """All financial years of this business, across re-capitalized rows."""
+        return [period for business in self.year_chain() for period in business.periods()]
 
     def liquidation_entry(self):
         return self.business_transactions.filter(kind=BusinessTransaction.LIQUIDATE).order_by('timestamp').first()

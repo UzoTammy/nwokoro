@@ -126,6 +126,13 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
         actual = business.capital() if business.is_active else Money(0, business.unit_cost.currency)
         context['unaccounted'] = abs(actual - expected)
 
+        periods = business.periods()
+        context['current_period'] = periods[-1] if periods else None
+        history = business.history()
+        context['history'] = history if len(history) > 1 else None
+        if history:
+            context['history_earnings'] = sum((p.earnings for p in history[1:]), history[0].earnings)
+
         context['next_year'] = getattr(business, 'next_year', None)
         context['can_recapitalize'] = business.recapitalize_refusal() is None
         return context

@@ -49,6 +49,62 @@
                 </div>
             </div>
 
+            {% if current_period %}
+            {% with p=current_period %}
+            <h5 class="mt-4">Performance
+                <small class="text-muted">year from {{p.start}}{% if p.end %} to {{p.end}}{% else %} (current){% endif %}</small>
+            </h5>
+            <ul class="list-group list-group-flush">
+                {% if p.opening.amount %}<li class="list-group-item">Carried in<span class="float-right">{{p.opening}}</span></li>{% endif %}
+                {% if p.funded.amount %}<li class="list-group-item">Funding<span class="float-right">{{p.funded}}</span></li>{% endif %}
+                {% if p.added.amount %}<li class="list-group-item">Capital added<span class="float-right">{{p.added}}</span></li>{% endif %}
+                {% if p.withdrawn.amount %}<li class="list-group-item">Capital withdrawn<span class="float-right">{{p.withdrawn}}</span></li>{% endif %}
+                {% if p.revaluation.amount %}<li class="list-group-item">Revaluation (unrealised)<span class="float-right">{{p.revaluation}}</span></li>{% endif %}
+                <li class="list-group-item">Profit kept (plow back)<span class="float-right">{{p.kept}}</span></li>
+                <li class="list-group-item">Profit paid out<span class="float-right">{{p.paid_out}}</span></li>
+                {% if p.liquidated %}<li class="list-group-item">Gain/loss on liquidation<span class="float-right">{{p.exit_gain}}</span></li>{% endif %}
+                <li class="list-group-item font-weight-bold">Earnings<span class="float-right">{{p.earnings}}</span></li>
+                <li class="list-group-item font-weight-bold">Return
+                    <span class="float-right">{% if p.return_pct is not None %}{{p.return_pct}}%{% else %}—{% endif %}</span>
+                </li>
+            </ul>
+            <p class="small text-muted">Return is earnings divided by the capital carried in plus money put in during the year.</p>
+            {% endwith %}
+            {% endif %}
+
+            {% if history %}
+            <h5 class="mt-4">All years</h5>
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Year from</th>
+                            <th>To</th>
+                            <th class="text-right">Capital in</th>
+                            <th class="text-right">Earnings</th>
+                            <th class="text-right">Return</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for p in history %}
+                        <tr{% if p.business.pk == object.pk %} class="table-active"{% endif %}>
+                            <td><a href="{% url 'networth-business-detail' p.business.pk %}">{{p.start}}</a></td>
+                            <td>{% if p.end %}{{p.end}}{% else %}current{% endif %}</td>
+                            <td class="text-right">{{p.capital_in}}</td>
+                            <td class="text-right">{{p.earnings}}</td>
+                            <td class="text-right">{% if p.return_pct is not None %}{{p.return_pct}}%{% else %}—{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                        <tr class="font-weight-bold">
+                            <td colspan="3">Total earnings</td>
+                            <td class="text-right">{{history_earnings}}</td>
+                            <td></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+
             <h5 class="mt-4">Transactions</h5>
             {% if ledger %}
             <div class="table-responsive">
