@@ -238,21 +238,34 @@ class InvestmentRolloverForm(forms.Form):
             self.fields['savings_account'].queryset = queryset
 
 class BusinessCreateForm(forms.ModelForm):
-    # holder = forms.ChoiceField(choices=())
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+    """Start a business funded from one of the user's savings accounts."""
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), initial=datetime.date.today,
+                           label='Start date', help_text='Its financial year runs a year from this date.')
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Funded from')
 
     class Meta:
         model = Business
-        fields = ['name', 'date', 'shares', 'unit_cost', 'host_country']
+        fields = ['name', 'date', 'savings_account', 'shares', 'unit_cost', 'host_country']
+        labels = {'unit_cost': 'Unit cost'}
+        help_texts = {'shares': 'Capital is shares × unit cost. Later capital moves in whole shares.'}
 
     def __init__(self, *args, **kwargs):
-        # The view looks up the funding account, already limited to the user's own
-        self.savings_account = kwargs.pop('savings_account')
+        self.user = kwargs.pop('user')
+        savings_account = kwargs.pop('savings_account', None)
         super().__init__(*args, **kwargs)
+        self.fields['savings_account'].queryset = Saving.objects.filter(owner=self.user)
+        self.fields['savings_account'].label_from_instance = lambda s: f'{s.holder} ({s.value})'
+        names = sorted(set(Business.objects.filter(owner=self.user).values_list('name', flat=True)))
+        self.fields['name'].widget = DatalistWidget(choices=[(n, n) for n in names])
+        if savings_account is not None:
+            # The view swaps in its own location field, so preset through `initial`
+            self.initial.setdefault('savings_account', savings_account.pk)
+            self.initial.setdefault('unit_cost', [None, str(savings_account.value.currency)])
+            self.initial.setdefault('host_country', savings_account.host_country)
 
     def clean_name(self):
         name = self.cleaned_data['name'].strip()
-        clash = Business.objects.filter(owner=self.savings_account.owner, is_active=True, name__iexact=name)
+        clash = Business.objects.filter(owner=self.user, is_active=True, name__iexact=name)
         if clash.exists():
             raise ValidationError(f'You already have an active business called {clash.first().name}.')
         return name
@@ -260,15 +273,17 @@ class BusinessCreateForm(forms.ModelForm):
     def clean(self):
         cleaned_data = super().clean()
         unit_cost, shares = cleaned_data.get('unit_cost'), cleaned_data.get('shares')
-        if unit_cost is None or shares is None:
+        savings = cleaned_data.get('savings_account')
+        if unit_cost is None or shares is None or savings is None:
             return cleaned_data   # the field errors already explain what's wrong
 
-        if self.savings_account.value.currency != unit_cost.currency:
-            raise ValidationError(
-                "Currency mismatch: A foreign account cannot be used to establish a business")
-
-        if self.savings_account.value < unit_cost * shares:
-            raise ValidationError(f"Insufficient fund in saving account. You need {unit_cost * shares}")
+        if unit_cost.amount <= 0 or shares <= 0:
+            raise ValidationError('Enter shares and a unit cost above zero.')
+        if savings.value.currency != unit_cost.currency:
+            self.add_error('savings_account', f'Choose an account in {unit_cost.currency}.')
+        elif savings.value < unit_cost * shares:
+            self.add_error('savings_account', f'Insufficient funds: the capital is {unit_cost * shares} '
+                                              f'and {savings.holder} has {savings.value}.')
         return cleaned_data
 
 class SavingsAccountField(forms.ModelChoiceField):
@@ -530,14 +545,16 @@ class BusinessUpdateForm(forms.ModelForm):
         self.fields['description'].required = False
 
 class BusinessLiquidateForm(forms.Form):
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Drop into')
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Pay into')
     timestamp = forms.DateTimeField(
+        label='Date',
         widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
         initial=timezone.now
     )
-    return_type = forms.ChoiceField(choices=[('P', 'Profit'), ('L', 'Loss')], label='Profit/Loss')
-    value =  forms.DecimalField(required=False, widget=forms.NumberInput(), decimal_places=2, label='Profit Value')
-    
+    return_type = forms.ChoiceField(choices=[('P', 'Profit'), ('L', 'Loss')], label='Result',
+                                    widget=forms.RadioSelect, initial='P')
+    value = forms.DecimalField(required=False, widget=forms.NumberInput(), decimal_places=2, label='Amount')
+
     def __init__(self, *args, **kwargs):
         # The view passes the owner's business; only the owner's accounts in its currency are offered
         self.business = kwargs.pop('business')
@@ -548,6 +565,9 @@ class BusinessLiquidateForm(forms.Form):
         qs = Saving.objects.filter(owner=user, value_currency=self.currency)
         self.fields['savings_account'].queryset = qs
         self.fields['savings_account'].initial = qs.first()
+        self.fields['value'].help_text = (
+            f'Profit or loss on top of the capital ({self.business.capital()}), in {self.currency}. '
+            f'Leave empty to take out the capital as it is.')
             
     def clean(self):
         cleaned_data = super().clean()

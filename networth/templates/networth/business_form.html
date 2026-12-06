@@ -2,38 +2,63 @@
 {% load crispy_forms_tags %}
 
 {% block content %}
-<div class="container mt-3">
-
-    <div class="row justify-content-center align-items-center vh-100">
-
-        <div class="col-sm-6">
-            <h3>{{title}}</h3>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-md-8 col-lg-6">
+            <h3>{{title|default:"Business"}}</h3>
+            {% if explanation %}<p class="text-muted">{{explanation}}</p>{% endif %}
 
             {% if business %}
-            <h4 class="ml-2">{{business.name}}</h4>
+            <h5 class="text-muted">{{business.name}}</h5>
             <ul class="list-group list-group-flush">
-                <li class="list-group-item">Capital <span class="float-right">{{business.capital}}</span></li>
-                <li class="list-group-item">Unit cost <span class="float-right">{{business.unit_cost}}</span></li>
-                <li class="list-group-item">Shares <span class="float-right">{{business.shares}}</span></li>
-                
+                <li class="list-group-item">Capital <span class="float-right font-weight-bold">{{business.capital}}</span></li>
+                <li class="list-group-item">Shares <span class="float-right">{{business.shares}} × {{business.unit_cost}}</span></li>
+                {% if current_period %}
+                <li class="list-group-item">Earned this year <span class="float-right">{{current_period.earnings}}</span></li>
+                {% endif %}
+                {% if entry %}
+                <li class="list-group-item">Entry <span class="float-right">{{entry.timestamp|date:"Y-m-d"}}: {{entry.description}}</span></li>
+                {% endif %}
             </ul>
             {% endif %}
+
             <form class="mt-3" action="" method="post">
                 {% csrf_token %}
                 <hr>
                 {{form|crispy}}
+                {% if creating %}
+                <p class="font-weight-bold" id="capital-total" hidden>Capital: <span></span></p>
+                {% endif %}
                 <div class="m-2">
-                    <button class="btn btn-outline-dark" type="submit">Submit</button>
-                    {% if title == 'Establish a Business' %}
-                        <a class="btn btn-outline-dark float-right" href="{% url 'networth-home' %}">Back</a>
-                    {% else %}
-                        <a class="btn btn-outline-dark float-right" href="{% url 'networth-business-detail' business.pk %}">Back</a>
-                    {% endif %}
+                    <button class="btn {% if danger %}btn-danger{% else %}btn-dark{% endif %}" type="submit">{% if danger %}{{title}}{% else %}Save{% endif %}</button>
+                    <a class="btn btn-outline-dark float-right"
+                       href="{% if business %}{% url 'networth-business-detail' business.pk %}{% elif savings_account %}{% url 'networth-saving-detail' savings_account.pk %}{% else %}{% url 'business-list' %}{% endif %}">Cancel</a>
                 </div>
             </form>
         </div>
-
     </div>
-
 </div>
+
+{% if creating %}
+<script>
+    // Show shares × unit cost as you type, so the capital taken from savings is clear
+    (function () {
+        var shares = document.getElementById('id_shares');
+        var cost = document.getElementById('id_unit_cost_0');
+        var currency = document.getElementById('id_unit_cost_1');
+        var total = document.getElementById('capital-total');
+        if (!shares || !cost || !total) return;
+        function update() {
+            var value = parseFloat(shares.value) * parseFloat(cost.value);
+            total.hidden = !isFinite(value);
+            if (isFinite(value)) {
+                total.querySelector('span').textContent = (currency ? currency.value + ' ' : '') +
+                    value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            }
+        }
+        [shares, cost, currency].forEach(function (el) { if (el) { el.addEventListener('input', update); el.addEventListener('change', update); } });
+        update();
+    })();
+</script>
+{% endif %}
 {% endblock %}

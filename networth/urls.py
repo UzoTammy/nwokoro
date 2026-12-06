@@ -68,6 +68,7 @@ urlpatterns = [
          name='saving-conversion'),
 
     path('business/list/', BusinessListView.as_view(), name='business-list'),
+    path('business/create/', BusinessCreateView.as_view(), name='networth-business-add'),
     path('business/<int:pk>/create/', BusinessCreateView.as_view(),
          name='networth-business-create'),
     path('business/<int:pk>/detail/', BusinessDetailView.as_view(),

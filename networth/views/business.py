@@ -1,4 +1,4 @@
-from django.urls import reverse_lazy, reverse
+from django.urls import reverse
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
@@ -11,12 +11,15 @@ from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateFo
 from djmoney.money import Money
 
 from ..models import Saving, Business, FinancialData
-from ..tools import get_assets_liabilities, get_value
+from ..tools import get_assets_liabilities
 
 
 class OwnedBusinessMixin:
     """For views on one business (`pk` in the URL): only the owner's business is found;
-    anyone else gets a 404."""
+    anyone else gets a 404. Its form page shows the business beside the form."""
+    title = ''
+    explanation = ''      # one line under the title saying what the action does
+    danger = False        # the action closes the business
 
     def get_business(self):
         if not hasattr(self, '_business'):
@@ -28,6 +31,17 @@ class OwnedBusinessMixin:
         kwargs['business'] = self.get_business()
         kwargs['user'] = self.request.user
         return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        business = self.get_business()
+        periods = business.periods()
+        context.update(title=self.title, explanation=self.explanation, danger=self.danger,
+                       business=business, current_period=periods[-1] if periods else None)
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
 
 
 class OpenBusinessMixin(OwnedBusinessMixin):
@@ -63,33 +77,55 @@ class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
             fd = financial_data.latest('date')
             context['fd'] = fd
 
-        business = get_assets_liabilities(owner=self.request.user)['business']
-        context['business'] = business.order_by('unit_cost_currency')
-        context['business_total'] = get_value(business, 'business')
-        context['to_usd_total'] = sum(biz.to_usd() for biz in business)
-        context['closed'] = (Business.objects.filter(owner=self.request.user, is_active=False)
-                             .select_related('next_year').order_by('name', '-date'))
+        open_businesses = get_assets_liabilities(owner=self.request.user)['business'].order_by('unit_cost_currency', 'name')
+        rows, by_currency = [], {}
+        for business in open_businesses:
+            periods = business.periods()
+            period = periods[-1] if periods else None
+            rows.append({'business': business, 'period': period})
+            currency = str(business.unit_cost.currency)
+            totals = by_currency.setdefault(currency, {'capital': Money(0, currency), 'earnings': Money(0, currency)})
+            totals['capital'] += business.capital()
+            if period:
+                totals['earnings'] += period.earnings
+        context['rows'] = rows
+        context['by_currency'] = sorted(by_currency.items())
+        context['to_usd_total'] = sum(biz.to_usd() for biz in open_businesses)
+        context['year_over'] = [row['business'] for row in rows if row['business'].year_is_over()]
+
+        closed = []
+        for business in (Business.objects.filter(owner=self.request.user, is_active=False)
+                         .select_related('next_year').order_by('-date', 'name')):
+            periods = business.periods()
+            closed.append({'business': business, 'period': periods[-1] if periods else None,
+                           'earnings': sum((p.earnings for p in periods[1:]), periods[0].earnings) if periods else None,
+                           'next_year': getattr(business, 'next_year', None)})
+        context['closed'] = closed
         return context
 
 
 class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
+    """Start a business. Reached from the list, or from a savings account (`pk`), which is
+    then the account it is funded from."""
     form_class = BusinessCreateForm
     template_name = 'networth/business_form.html'
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['title'] = 'Establish a Business'
+        context['title'] = 'Start a Business'
+        context['explanation'] = 'The capital comes out of the savings account you choose.'
+        context['creating'] = True
+        context['savings_account'] = self.get_savings_account()
         return context
 
     def get_savings_account(self):
-        # The business is funded from the savings account in the URL, which must be the user's own
-        if not hasattr(self, '_savings_account'):
-            self._savings_account = get_object_or_404(Saving, pk=self.kwargs['pk'], owner=self.request.user)
-        return self._savings_account
+        # A savings account in the URL must be the user's own
+        pk = self.kwargs.get('pk')
+        return get_object_or_404(Saving, pk=pk, owner=self.request.user) if pk else None
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs['savings_account'] = self.get_savings_account()
+        kwargs.update(user=self.request.user, savings_account=self.get_savings_account())
         return kwargs
 
     def get_success_url(self):
@@ -97,7 +133,7 @@ class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
 
     def form_valid(self, form):
         data = form.cleaned_data
-        self.business = self.get_savings_account().create_business(
+        self.business = data['savings_account'].create_business(
             name=data['name'],
             shares=data['shares'],
             unit_cost=data['unit_cost'],
@@ -136,6 +172,8 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
 
         context['next_year'] = getattr(business, 'next_year', None)
         context['can_recapitalize'] = business.recapitalize_refusal() is None
+        context['year_end'] = business.next_year_start()
+        context['year_over'] = business.year_is_over()
         return context
 
 
@@ -148,7 +186,9 @@ class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['title'] = 'Update Business'
+        context['title'] = 'Edit Details'
+        context['explanation'] = 'Capital only changes through the actions on the business page.'
+        context['business'] = self.object
         return context
 
     def get_success_url(self):
@@ -160,10 +200,15 @@ class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
 
 
 class BusinessLiquidateView(LoginRequiredMixin, OpenBusinessMixin, FormView):
-    template_name = 'networth/liquidate_form.html'
+    template_name = 'networth/business_form.html'
     form_class = BusinessLiquidateForm
+    title = 'Liquidate'
+    explanation = ('Closes the business: its capital, plus any profit or less any loss, is paid into savings. '
+                   'You can re-capitalize it for the next year afterwards.')
+    danger = True
 
-    success_url = reverse_lazy('business-list')
+    def get_success_url(self):
+        return reverse('business-list')
 
     def form_valid(self, form):
         business = self.get_business()
@@ -176,15 +221,8 @@ class BusinessLiquidateView(LoginRequiredMixin, OpenBusinessMixin, FormView):
 class BusinessWithdrawView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     template_name = 'networth/business_form.html'
     form_class = BusinessWithdrawForm
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Withdraw Capital'
-        context['business'] = self.get_business()
-        return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    title = 'Withdraw Capital'
+    explanation = 'Takes part of the capital out into savings. To take it all, liquidate instead.'
 
     def form_valid(self, form):
         business = self.get_business()
@@ -199,15 +237,8 @@ class BusinessInjectView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     """Put more capital into an active business from savings."""
     template_name = 'networth/business_form.html'
     form_class = BusinessInjectForm
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Add Capital'
-        context['business'] = self.get_business()
-        return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    title = 'Add Capital'
+    explanation = 'Moves money from savings into the business as new shares.'
 
     def form_valid(self, form):
         business = self.get_business()
@@ -222,15 +253,8 @@ class BusinessRevalueView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     """Record a gain or loss in a business's value without moving any cash."""
     template_name = 'networth/business_form.html'
     form_class = BusinessRevalueForm
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Revalue Business'
-        context['business'] = self.get_business()
-        return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    title = 'Revalue Business'
+    explanation = 'Records a gain or loss in what the business is worth. No cash moves, and it does not count as earnings.'
 
     def form_valid(self, form):
         business = self.get_business()
@@ -246,15 +270,8 @@ class BusinessPlowBackView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     """Close the financial year by keeping its profit in the business."""
     template_name = 'networth/business_form.html'
     form_class = BusinessPlowBackForm
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Plow Back Profit'
-        context['business'] = self.get_business()
-        return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    title = 'Plow Back Profit'
+    explanation = 'Closes the financial year by keeping its profit in the business, which raises the unit cost.'
 
     def form_valid(self, form):
         business = self.get_business()
@@ -269,15 +286,8 @@ class BusinessDistributeView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     """Pay profit out of the business into savings without touching its capital."""
     template_name = 'networth/business_form.html'
     form_class = BusinessDistributeForm
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Distribute Profit'
-        context['business'] = self.get_business()
-        return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    title = 'Distribute Profit'
+    explanation = 'Pays profit out into savings. The capital stays the same.'
 
     def form_valid(self, form):
         business = self.get_business()
@@ -319,11 +329,9 @@ class BusinessReverseView(LoginRequiredMixin, OpenBusinessMixin, FormView):
         context = super().get_context_data(**kwargs)
         entry = self.entry
         context['title'] = f'Reverse: {entry.get_kind_display()} of {entry.amount}'
-        context['business'] = self.get_business()
+        context['explanation'] = 'Records an equal and opposite entry, so the original stays on the record.'
+        context['entry'] = entry
         return context
-
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
 
     def form_valid(self, form):
         business = self.get_business()
@@ -356,12 +364,8 @@ class BusinessReCapitalizeView(LoginRequiredMixin, OwnedBusinessMixin, FormView)
             messages.error(self.request, refusal)
             return redirect('networth-business-detail', pk=business.pk)
         return None
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Re-capitalize for the Next Year'
-        context['business'] = self.get_business()
-        return context
+    title = 'Re-capitalize for the Next Year'
+    explanation = "Starts the business's next financial year with fresh capital from savings."
 
     def get_success_url(self):
         return reverse('networth-business-detail', kwargs={'pk': self.new_business.pk})

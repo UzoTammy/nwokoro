@@ -5,72 +5,88 @@
     <div class="row justify-content-center">
         <div class="col-lg-10">
             <h3>
-                {{object}}
-                {% if object.is_active %}<span class="badge badge-success">Active</span>
+                {{object.name}} <small class="text-muted">{{object.host_country}}</small>
+                {% if object.is_active %}<span class="badge badge-success">Open</span>
                 {% else %}<span class="badge badge-secondary">Closed</span>{% endif %}
             </h3>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Business Name<span class="float-right">{{object.name}}</span></li>
-                <li class="list-group-item">Capital<span class="float-right">{{object.capital}}</span></li>
-                <li class="list-group-item">Shares<span class="float-right">{{object.shares}}</span></li>
-                <li class="list-group-item">Unit Cost<span class="float-right">{{object.unit_cost}}</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                <li class="list-group-item">Start Date<span class="float-right">{{object.date}}</span></li>
-                {% if object.description %}
-                <li class="list-group-item">Description<span class="float-right">{{object.description}}</span></li>
-                {% endif %}
-                {% if object.previous %}
-                <li class="list-group-item">Previous year
-                    <a class="float-right" href="{% url 'networth-business-detail' object.previous.pk %}">Started {{object.previous.date}}</a>
-                </li>
-                {% endif %}
-                {% if next_year %}
-                <li class="list-group-item">Next year
-                    <a class="float-right" href="{% url 'networth-business-detail' next_year.pk %}">Started {{next_year.date}}</a>
-                </li>
-                {% endif %}
-            </ul>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
 
-            <div class="row my-3">
-                <div class="col">
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-update' object.pk %}">Update</a>
-                    {% if object.is_active %}
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-inject' object.pk %}">Add Capital</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-withdraw' object.pk %}">Withdraw</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-revalue' object.pk %}">Revalue</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-plow-back' object.pk %}">Plow Back</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-distribute' object.pk %}">Distribute Profit</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-liquidate' object.pk %}">Liquidate</a>
+            {% if year_over %}
+            <div class="alert alert-warning">
+                The financial year from {{object.date|date:"Y-m-d"}} ended on {{year_end|date:"Y-m-d"}}.
+                Plow back the profit to carry on into the next year, pay it out, or liquidate the business.
+            </div>
+            {% elif can_recapitalize %}
+            <div class="alert alert-info d-flex align-items-center">
+                <span class="mr-auto">This year is closed. Start the next one with fresh capital from savings.</span>
+                <a class="btn btn-dark btn-sm ml-2" href="{% url 'networth-business-re-capitalize' object.pk %}">Re-capitalize</a>
+            </div>
+            {% elif next_year %}
+            <div class="alert alert-light border">
+                Carried on in <a href="{% url 'networth-business-detail' next_year.pk %}">the year from {{next_year.date|date:"Y-m-d"}}</a>.
+            </div>
+            {% endif %}
+
+            <div class="row">
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">{% if object.is_active %}Capital{% else %}Capital at close{% endif %}
+                            <span class="float-right font-weight-bold">{{object.capital}}</span></li>
+                        <li class="list-group-item">Shares<span class="float-right">{{object.shares}} × {{object.unit_cost}}</span></li>
+                        <li class="list-group-item">Financial year
+                            <span class="float-right">{{object.date|date:"Y-m-d"}} to {% if current_period.end %}{{current_period.end|date:"Y-m-d"}}{% else %}{{year_end|date:"Y-m-d"}}{% endif %}</span></li>
+                        <li class="list-group-item">Location<span class="float-right">{{object.host_country}}</span></li>
+                        {% if object.previous %}
+                        <li class="list-group-item">Previous year
+                            <a class="float-right" href="{% url 'networth-business-detail' object.previous.pk %}">From {{object.previous.date|date:"Y-m-d"}}</a></li>
+                        {% endif %}
+                        {% if object.is_active %}
+                        <li class="list-group-item">In USD<span class="float-right">{{object.to_usd}}</span></li>
+                        {% endif %}
+                    </ul>
+                </div>
+                <div class="col-md-6">
+                    {% if current_period %}
+                    {% with p=current_period %}
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item list-group-item-light">Performance
+                            <small class="float-right text-muted">{% if p.end %}year from {{p.start|date:"Y-m-d"}}{% else %}this year so far{% endif %}</small>
+                        </li>
+                        {% if p.opening.amount %}<li class="list-group-item">Carried in<span class="float-right">{{p.opening}}</span></li>{% endif %}
+                        {% if p.funded.amount %}<li class="list-group-item">Funding<span class="float-right">{{p.funded}}</span></li>{% endif %}
+                        {% if p.added.amount %}<li class="list-group-item">Capital added<span class="float-right">{{p.added}}</span></li>{% endif %}
+                        {% if p.withdrawn.amount %}<li class="list-group-item">Capital withdrawn<span class="float-right">{{p.withdrawn}}</span></li>{% endif %}
+                        {% if p.revaluation.amount %}<li class="list-group-item">Revaluation <small class="text-muted">unrealised</small><span class="float-right">{{p.revaluation}}</span></li>{% endif %}
+                        {% if p.kept.amount %}<li class="list-group-item">Profit plowed back<span class="float-right">{{p.kept}}</span></li>{% endif %}
+                        {% if p.paid_out.amount %}<li class="list-group-item">Profit paid out<span class="float-right">{{p.paid_out}}</span></li>{% endif %}
+                        {% if p.liquidated %}<li class="list-group-item">Gain/loss on liquidation<span class="float-right">{{p.exit_gain}}</span></li>{% endif %}
+                        <li class="list-group-item font-weight-bold">Earnings
+                            <span class="float-right {% if p.earnings.amount < 0 %}text-danger{% elif p.earnings.amount > 0 %}text-success{% endif %}">{{p.earnings}}</span></li>
+                        <li class="list-group-item font-weight-bold">Return
+                            <span class="float-right">{% if p.return_pct is not None %}{{p.return_pct}}%{% else %}—{% endif %}</span></li>
+                    </ul>
+                    <p class="small text-muted">Return is earnings divided by the capital carried in plus money put in during the year.</p>
+                    {% endwith %}
                     {% endif %}
-                    {% if can_recapitalize %}
-                    <a class="btn btn-outline-dark" href="{% url 'networth-business-re-capitalize' object.pk %}">Re-Capitalize</a>
-                    {% endif %}
-                    <a class="btn btn-outline-dark float-right" href="{% url 'business-list' %}">Back</a>
                 </div>
             </div>
 
-            {% if current_period %}
-            {% with p=current_period %}
-            <h5 class="mt-4">Performance
-                <small class="text-muted">year from {{p.start}}{% if p.end %} to {{p.end}}{% else %} (current){% endif %}</small>
-            </h5>
-            <ul class="list-group list-group-flush">
-                {% if p.opening.amount %}<li class="list-group-item">Carried in<span class="float-right">{{p.opening}}</span></li>{% endif %}
-                {% if p.funded.amount %}<li class="list-group-item">Funding<span class="float-right">{{p.funded}}</span></li>{% endif %}
-                {% if p.added.amount %}<li class="list-group-item">Capital added<span class="float-right">{{p.added}}</span></li>{% endif %}
-                {% if p.withdrawn.amount %}<li class="list-group-item">Capital withdrawn<span class="float-right">{{p.withdrawn}}</span></li>{% endif %}
-                {% if p.revaluation.amount %}<li class="list-group-item">Revaluation (unrealised)<span class="float-right">{{p.revaluation}}</span></li>{% endif %}
-                <li class="list-group-item">Profit kept (plow back)<span class="float-right">{{p.kept}}</span></li>
-                <li class="list-group-item">Profit paid out<span class="float-right">{{p.paid_out}}</span></li>
-                {% if p.liquidated %}<li class="list-group-item">Gain/loss on liquidation<span class="float-right">{{p.exit_gain}}</span></li>{% endif %}
-                <li class="list-group-item font-weight-bold">Earnings<span class="float-right">{{p.earnings}}</span></li>
-                <li class="list-group-item font-weight-bold">Return
-                    <span class="float-right">{% if p.return_pct is not None %}{{p.return_pct}}%{% else %}—{% endif %}</span>
-                </li>
-            </ul>
-            <p class="small text-muted">Return is earnings divided by the capital carried in plus money put in during the year.</p>
-            {% endwith %}
-            {% endif %}
+            <div class="my-3">
+                {% if object.is_active %}
+                <div class="btn-group mr-2 mb-2" role="group" aria-label="Capital">
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-inject' object.pk %}">Add Capital</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-withdraw' object.pk %}">Withdraw</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-business-revalue' object.pk %}">Revalue</a>
+                </div>
+                <div class="btn-group mr-2 mb-2" role="group" aria-label="Profit">
+                    <a class="btn {% if year_over %}btn-dark{% else %}btn-outline-dark{% endif %}" href="{% url 'networth-business-plow-back' object.pk %}">Plow Back</a>
+                    <a class="btn {% if year_over %}btn-dark{% else %}btn-outline-dark{% endif %}" href="{% url 'networth-business-distribute' object.pk %}">Distribute Profit</a>
+                </div>
+                <a class="btn btn-outline-danger mr-2 mb-2" href="{% url 'networth-business-liquidate' object.pk %}">Liquidate</a>
+                {% endif %}
+                <a class="btn btn-outline-secondary mb-2" href="{% url 'networth-business-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'business-list' %}">Back</a>
+            </div>
 
             {% if history %}
             <h5 class="mt-4">All years</h5>
@@ -88,10 +104,10 @@
                     <tbody>
                         {% for p in history %}
                         <tr{% if p.business.pk == object.pk %} class="table-active"{% endif %}>
-                            <td><a href="{% url 'networth-business-detail' p.business.pk %}">{{p.start}}</a></td>
-                            <td>{% if p.end %}{{p.end}}{% else %}current{% endif %}</td>
+                            <td><a href="{% url 'networth-business-detail' p.business.pk %}">{{p.start|date:"Y-m-d"}}</a></td>
+                            <td>{% if p.end %}{{p.end|date:"Y-m-d"}}{% else %}current{% endif %}</td>
                             <td class="text-right">{{p.capital_in}}</td>
-                            <td class="text-right">{{p.earnings}}</td>
+                            <td class="text-right {% if p.earnings.amount < 0 %}text-danger{% endif %}">{{p.earnings}}</td>
                             <td class="text-right">{% if p.return_pct is not None %}{{p.return_pct}}%{% else %}—{% endif %}</td>
                         </tr>
                         {% endfor %}
@@ -122,7 +138,7 @@
                     </thead>
                     <tbody>
                         {% for row in ledger %}
-                        <tr>
+                        <tr{% if row.entry.reversed_by or row.entry.is_reversal_pair %} class="text-muted"{% endif %}>
                             <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
                             <td>{{row.entry.get_kind_display|default:"—"}}</td>
                             <td>{{row.entry.description}}{% if row.entry.reversed_by %} <span class="badge badge-secondary">reversed</span>{% endif %}</td>
@@ -131,7 +147,7 @@
                             <td class="text-right">{{row.capital}}</td>
                             <td class="text-right">
                                 {% if reversible and row.entry.pk == reversible.pk %}
-                                <a class="small" href="{% url 'networth-business-reverse' object.pk row.entry.pk %}">Reverse</a>
+                                <a class="small text-danger" href="{% url 'networth-business-reverse' object.pk row.entry.pk %}">Reverse</a>
                                 {% endif %}
                             </td>
                         </tr>
@@ -139,6 +155,7 @@
                     </tbody>
                 </table>
             </div>
+            <p class="small text-muted">Credit adds to the business (money put in, profit kept, value up); debit takes from it.</p>
             {% else %}
             <p class="font-italic">No transactions recorded.</p>
             {% endif %}

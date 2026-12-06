@@ -833,11 +833,11 @@ class BusinessCreateTest(TestCase):
         self.url = reverse('networth-business-create', args=[self.saving.pk])
         self.client.force_login(self.owner)
 
-    def create(self, **overrides):
+    def create(self, url=None, **overrides):
         data = {'name': 'Bakery', 'date': '2026-03-15', 'shares': '10', 'unit_cost_0': '100',
-                'unit_cost_1': 'CAD', 'host_country': 'GH'}
+                'unit_cost_1': 'CAD', 'host_country': 'GH', 'savings_account': self.saving.pk}
         data.update(overrides)
-        return self.client.post(self.url, data)
+        return self.client.post(url or self.url, data)
 
     def test_creates_business_and_lands_on_its_page(self):
         with warnings.catch_warnings():
@@ -874,8 +874,78 @@ class BusinessCreateTest(TestCase):
         self.assertFalse(Business.objects.filter(owner=self.owner).exists())
 
     def test_insufficient_funds_and_currency_mismatch(self):
-        self.assertIn('Insufficient', str(self.create(shares='60').context['form'].non_field_errors()))
-        self.assertIn('Currency mismatch', str(self.create(unit_cost_1='NGN').context['form'].non_field_errors()))
+        self.assertIn('Insufficient', str(self.create(shares='60').context['form'].errors['savings_account']))
+        self.assertIn('account in NGN', str(self.create(unit_cost_1='NGN').context['form'].errors['savings_account']))
+
+    def test_savings_page_preselects_its_account_and_currency(self):
+        form = self.client.get(self.url).context['form']
+        self.assertEqual(form.initial['savings_account'], self.saving.pk)
+        self.assertEqual(form.initial['unit_cost'], [None, 'CAD'])
+
+    def test_start_from_the_list_choosing_the_account(self):
+        other = make_user('other@example.com')
+        theirs = Saving.objects.create(owner=other, holder='Other Bank', host_country='CA', value=Money(5000, 'CAD'))
+        url = reverse('networth-business-add')
+        form = self.client.get(url).context['form']
+        self.assertQuerySetEqual(form.fields['savings_account'].queryset, [self.saving])
+
+        response = self.create(url=url, savings_account=theirs.pk)
+        self.assertIn('savings_account', response.context['form'].errors)
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.value, Money(5000, 'CAD'))
+
+        self.assertEqual(self.create(url=url).status_code, 302)
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(4000, 'CAD'))
+
+
+class BusinessPagesTest(TestCase):
+    """The list and detail pages show this year's earnings and flag a year that is over."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def start(self, name, date):
+        return self.saving.create_business(name=name, shares=10, unit_cost=Money(100, 'CAD'), date=date)
+
+    def test_year_over_is_flagged_and_earnings_are_listed(self):
+        today = timezone.localdate()
+        old = self.start('Old Shop', today.replace(year=today.year - 1) - datetime.timedelta(days=1))
+        new = self.start('New Shop', today)
+        new.distribute(Money(50, 'CAD'), self.saving, timezone.now())
+        self.assertTrue(old.year_is_over())
+        self.assertFalse(new.year_is_over())
+
+        response = self.client.get(reverse('business-list'))
+        self.assertEqual(response.context['year_over'], [old])
+        earnings = {row['business'].name: row['period'].earnings for row in response.context['rows']}
+        self.assertEqual(earnings, {'Old Shop': Money(0, 'CAD'), 'New Shop': Money(50, 'CAD')})
+        self.assertEqual(dict(response.context['by_currency'])['CAD']['earnings'], Money(50, 'CAD'))
+
+        self.assertTrue(self.client.get(reverse('networth-business-detail', args=[old.pk])).context['year_over'])
+        self.assertFalse(self.client.get(reverse('networth-business-detail', args=[new.pk])).context['year_over'])
+
+    def test_closed_business_is_not_flagged_and_lists_its_earnings(self):
+        today = timezone.localdate()
+        biz = self.start('Shop', today.replace(year=today.year - 2))
+        biz.liquidate(savings_account=self.saving, timestamp=timezone.now(), return_type='P', value=Money(120, 'CAD'))
+        self.assertFalse(biz.year_is_over())
+        response = self.client.get(reverse('business-list'))
+        self.assertEqual(response.context['year_over'], [])
+        self.assertEqual(response.context['closed'][0]['earnings'], Money(120, 'CAD'))
+
+    def test_action_pages_show_the_business(self):
+        biz = self.start('Shop', timezone.localdate())
+        for name in ('networth-business-liquidate', 'networth-business-withdraw', 'networth-business-plow-back'):
+            with self.subTest(page=name):
+                response = self.client.get(reverse(name, args=[biz.pk]))
+                self.assertEqual(response.context['business'], biz)
+                self.assertTrue(response.context['explanation'])
+        self.assertTrue(self.client.get(reverse('networth-business-liquidate', args=[biz.pk])).context['danger'])
 
 
 class BusinessPerformanceTest(TestCase):

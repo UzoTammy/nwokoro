@@ -1085,6 +1085,11 @@ class Business(models.Model):
         except ValueError:
             return self.date.replace(year=self.date.year + 1, day=28)
 
+    def year_is_over(self):
+        """An open business whose current financial year has run its course: its profit is
+        due to be plowed back, paid out, or the business liquidated."""
+        return self.is_active and timezone.localdate() >= self.next_year_start()
+
     def recapitalize_refusal(self):
         """Why this business can't be re-capitalized, or None if it can."""
         if hasattr(self, 'next_year'):
