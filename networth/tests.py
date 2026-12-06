@@ -3,12 +3,13 @@ import datetime
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.urls import reverse
 
 from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import ExchangeRate, Saving
+from .models import Business, ExchangeRate, Saving
 
 STATIC = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
@@ -115,3 +116,58 @@ class LocationPagesTest(TestCase):
         add_location(self.user, 'GH', 'Ghana')
         response = self.client.get('/networth/saving/create/')
         self.assertContains(response, 'Ghana (GH)')
+
+
+class BusinessOwnershipTest(TestCase):
+    """Business pages only ever find the signed-in user's business and savings accounts (#27)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.other = make_user('other@example.com')
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.other_saving = Saving.objects.create(owner=self.other, holder='Other Bank', host_country='CA',
+                                                  value=Money(10000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.other_business = Business.objects.create(owner=self.other, name='Other Biz', shares=10,
+                                                      unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.client.force_login(self.owner)
+
+    def test_another_users_business_is_not_found(self):
+        for name in ('networth-business-detail', 'networth-business-update',
+                     'networth-business-liquidate', 'networth-business-re-capitalize'):
+            with self.subTest(page=name):
+                url = reverse(name, args=[self.other_business.pk])
+                self.assertEqual(self.client.get(url).status_code, 404)
+                if name != 'networth-business-detail':   # the detail page takes no POST
+                    self.assertEqual(self.client.post(url, {}).status_code, 404)
+
+    def test_owner_can_open_their_business(self):
+        for name in ('networth-business-detail', 'networth-business-liquidate',
+                     'networth-business-re-capitalize'):
+            with self.subTest(page=name):
+                response = self.client.get(reverse(name, args=[self.business.pk]))
+                self.assertEqual(response.status_code, 200)
+
+    def test_savings_dropdowns_offer_only_the_users_accounts(self):
+        for name in ('networth-business-liquidate', 'networth-business-re-capitalize'):
+            with self.subTest(page=name):
+                form = self.client.get(reverse(name, args=[self.business.pk])).context['form']
+                field = 'savings_account' if 'savings_account' in form.fields else 'savings'
+                self.assertQuerySetEqual(form.fields[field].queryset, [self.saving])
+
+    def test_cannot_liquidate_into_another_users_account(self):
+        url = reverse('networth-business-liquidate', args=[self.business.pk])
+        response = self.client.post(url, {'savings_account': self.other_saving.pk,
+                                          'timestamp': '2026-12-01T10:00', 'return_type': 'P', 'value': '0'})
+        self.assertEqual(response.status_code, 200)   # form re-shown with an error
+        self.assertIn('savings_account', response.context['form'].errors)
+        self.other_saving.refresh_from_db()
+        self.assertEqual(self.other_saving.value, Money(10000, 'CAD'))
+
+    def test_cannot_fund_a_business_from_another_users_account(self):
+        url = reverse('networth-business-create', args=[self.other_saving.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url, {}).status_code, 404)

@@ -302,12 +302,9 @@ class BusinessCreateForm(forms.ModelForm):
         fields = ['name', 'date', 'shares', 'unit_cost', 'host_country']
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        self.user = kwargs.pop('user', None)
+        # The view looks up the funding account, already limited to the user's own
+        self.savings_account = kwargs.pop('savings_account')
         super().__init__(*args, **kwargs)
-
-        if self.pk:
-            self.savings_account = Saving.objects.get(pk=self.pk)
 
         # if self.user:
         #     preference = Preference.objects.get(user=self.user)
@@ -439,16 +436,15 @@ class BusinessLiquidateForm(forms.Form):
     value =  forms.DecimalField(required=False, widget=forms.NumberInput(), decimal_places=2, label='Profit Value')
     
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        # The view passes the owner's business; only the owner's accounts in its currency are offered
+        self.business = kwargs.pop('business')
+        user = kwargs.pop('user')
         super().__init__(*args, **kwargs)
 
-        if self.pk:
-            savings = Saving.objects.all()
-            self.business = Business.objects.get(pk=self.pk)
-            self.currency = self.business.unit_cost.currency
-            qs = savings.filter(value_currency=self.currency)
-            self.fields['savings_account'].queryset = qs
-            self.fields['savings_account'].initial = qs.first()
+        self.currency = self.business.unit_cost.currency
+        qs = Saving.objects.filter(owner=user, value_currency=self.currency)
+        self.fields['savings_account'].queryset = qs
+        self.fields['savings_account'].initial = qs.first()
             
     def clean(self):
         
@@ -466,15 +462,12 @@ class ReCapitalizeForm(forms.Form):
     
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        business = kwargs.pop('business')
+        user = kwargs.pop('user')
         super().__init__(*args, **kwargs)
 
-        if self.pk:
-            # savings = Saving.objects.all()
-            business = Business.objects.get(pk=self.pk)
-            currency = business.unit_cost.currency
-            qs = Saving.objects.filter(value_currency=currency)
-            self.fields['savings'].queryset = qs
+        self.fields['savings'].queryset = Saving.objects.filter(
+            owner=user, value_currency=business.unit_cost.currency)
 
     
     def clean_capital(self):

@@ -1,5 +1,6 @@
 from django.urls import reverse_lazy, reverse
 from django.contrib import messages
+from django.shortcuts import get_object_or_404
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
@@ -7,6 +8,22 @@ from ..locations import LocationChoicesMixin
 from ..forms import BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, ReCapitalizeForm
 from ..models import Saving, Business, FinancialData
 from ..tools import get_assets_liabilities, get_value
+
+
+class OwnedBusinessMixin:
+    """For views on one business (`pk` in the URL): only the owner's business is found;
+    anyone else gets a 404."""
+
+    def get_business(self):
+        if not hasattr(self, '_business'):
+            self._business = get_object_or_404(Business, pk=self.kwargs['pk'], owner=self.request.user)
+        return self._business
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['business'] = self.get_business()
+        kwargs['user'] = self.request.user
+        return kwargs
 
 
 class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
@@ -41,15 +58,20 @@ class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
         context['title'] = 'Establish a Business'
         return context
 
+    def get_savings_account(self):
+        # The business is funded from the savings account in the URL, which must be the user's own
+        if not hasattr(self, '_savings_account'):
+            self._savings_account = get_object_or_404(Saving, pk=self.kwargs['pk'], owner=self.request.user)
+        return self._savings_account
+
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        kwargs['user'] = self.request.user
+        kwargs['savings_account'] = self.get_savings_account()
         return kwargs
 
     def form_valid(self, form):
         form.instance.owner = self.request.user
-        savings_account = Saving.objects.get(pk=self.kwargs['pk'])
+        savings_account = self.get_savings_account()
         savings_account.create_business(
             name=form.cleaned_data['name'],
             shares=form.cleaned_data['shares'],
@@ -63,51 +85,47 @@ class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
 class BusinessDetailView(LoginRequiredMixin, DetailView):
     model = Business
 
+    def get_queryset(self):
+        return Business.objects.filter(owner=self.request.user)
+
 
 class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
     model = Business
     success_url = reverse_lazy('networth-home')
     form_class = BusinessUpdateForm
 
+    def get_queryset(self):
+        return Business.objects.filter(owner=self.request.user)
 
-class BusinessLiquidateView(LoginRequiredMixin, FormView):
+
+class BusinessLiquidateView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
     template_name = 'networth/liquidate_form.html'
     form_class = BusinessLiquidateForm
 
     def get_success_url(self):
         return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        return kwargs
-
     def form_valid(self, form):
-        business = Business.objects.get(pk=self.kwargs['pk'])
+        business = self.get_business()
         business.liquidate(**form.cleaned_data)
         messages.success(self.request, "Liquidation complete, proceed to recapitalize !!!")
         return super().form_valid(form)
 
 
-class BusinessReCapitalizeView(LoginRequiredMixin, FormView):
+class BusinessReCapitalizeView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
     template_name = 'networth/business_form.html'
     form_class = ReCapitalizeForm
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['title'] = 'Business Recapitalization'
-        context['business'] = Business.objects.get(pk=self.kwargs['pk'])
+        context['business'] = self.get_business()
         return context
 
     def get_success_url(self):
         return reverse_lazy('networth-home')
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        return kwargs
-
     def form_valid(self, form):
-        business = Business.objects.get(pk=self.kwargs['pk'])
+        business = self.get_business()
         business.re_capitalize(**form.cleaned_data)
         return super().form_valid(form)
