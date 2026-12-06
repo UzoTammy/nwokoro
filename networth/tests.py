@@ -2307,3 +2307,66 @@ class InfoDeskTest(TestCase):
             with self.subTest(page=name):
                 self.assertEqual(self.client.post(reverse(name, args=[theirs.pk])).status_code, 404)
         self.assertTrue(InfoNote.objects.filter(pk=theirs.pk, status='pending').exists())
+
+
+class ForecastTest(TestCase):
+    """Forecast: one projection for page, PDF and email; rates from the query or defaults."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.client.force_login(self.owner)
+        fd = FinancialData.objects.create(
+            owner=self.owner, worth=Money(1500, 'USD'), savings=Money(500, 'USD'), investment=Money(1000, 'USD'),
+            stock=Money(200, 'USD'), business=Money(0, 'USD'), fixed_asset=Money(0, 'USD'),
+            liability=Money(200, 'USD'), roi=Money(0, 'USD'), daily_roi=Money(0, 'USD'), present_roi=Money(0, 'USD'))
+        self.fd = fd
+        # Open investments: 140 CAD at 10% (100 USD) and 1,500 NGN at 30% (1 USD): weighted ~10.2%
+        Investment.objects.create(owner=self.owner, holder='Big', principal=Money(140, 'CAD'), rate=10,
+                                  start_date=timezone.localdate(), duration=365, host_country='CA')
+        Investment.objects.create(owner=self.owner, holder='Small', principal=Money(1500, 'NGN'), rate=30,
+                                  start_date=timezone.localdate(), duration=365, host_country='NG')
+        self.url = reverse('networth-forecast')
+
+    def test_investment_rate_is_weighted_by_size(self):
+        from .projection import investment_rate
+        from .tools import usd_rates
+        self.assertAlmostEqual(investment_rate(self.owner, usd_rates()), 10.2, places=1)
+
+    def test_projection(self):
+        from .projection import forecast
+        data = forecast(self.owner, {'months': '12', 'rate_inv': '10', 'rate_stock': '0'})
+        self.assertAlmostEqual(data['projected']['investment'], 1100)
+        self.assertAlmostEqual(data['projected']['stock'], 200)     # 0% is 0%, not a default
+        self.assertAlmostEqual(data['projected']['networth'], 500 + 1100 + 200 - 200)
+        self.assertAlmostEqual(data['projected']['gain'], 100)
+        self.assertEqual(data['projected']['gain_pct'], 6.7)
+        self.assertAlmostEqual(data['changes']['investment'], 100)
+        self.assertEqual(data['milestones'][-1]['months'], 12)
+        self.assertEqual(len(data['chart']['projected']), 13)
+
+    def test_page_uses_query_and_reports_bad_values(self):
+        context = self.client.get(self.url + '?period=2&unit=years&rate_stock=50').context
+        self.assertEqual(context['assumptions'].months, 24)
+        self.assertEqual(context['assumptions'].rate_stock, 50)
+        response = self.client.get(self.url + '?period=0&rate_biz=abc')
+        self.assertEqual(response.context['assumptions'].months, 12)
+        self.assertEqual(len(response.context['errors']), 2)
+        self.assertContains(response, 'The period must be')
+
+    def test_no_record(self):
+        FinancialData.objects.all().delete()
+        self.assertTrue(self.client.get(self.url).context['no_data'])
+
+    def test_pdf_and_email_use_the_same_assumptions(self):
+        response = self.client.get(reverse('forecast-pdf') + '?months=6&rate_inv=5')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertEqual(self.client.get(reverse('forecast-email')).status_code, 405)
+        from django.core import mail
+        response = self.client.post(reverse('forecast-email'), {'months': '6', 'rate_inv': '5'})
+        self.assertRedirects(response, self.url + '?months=6&rate_inv=5.0&rate_stock=20.0&rate_biz=20.0&rate_fa=20.0',
+                             fetch_redirect_response=False)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('6-month', mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].attachments[0][2], 'application/pdf')

@@ -190,8 +190,8 @@
   </div>
   <div class="kpi highlight">
     <div class="kpi-label">Net Growth</div>
-    <div class="kpi-value">+${{ projected.gain|floatformat:2 }}</div>
-    <div class="kpi-sub">{{ projected.gain_pct }}% over {{ months }} month{{ months|pluralize }}</div>
+    <div class="kpi-value">{% if projected.gain >= 0 %}+{% else %}-{% endif %}${{ projected.gain|floatformat:2|cut:"-" }}</div>
+    <div class="kpi-sub">{% if projected.gain_pct is not None %}{{ projected.gain_pct }}% {% endif %}over {{ months }} month{{ months|pluralize }}</div>
   </div>
   <div class="kpi">
     <div class="kpi-label">Avg Investment Rate</div>
@@ -277,30 +277,28 @@
       <td>Investments</td>
       <td class="r">{{ current.investment|floatformat:2 }}</td>
       <td class="r">{{ projected.investment|floatformat:2 }}</td>
-      {% with gain=projected.investment|floatformat:2 %}
-      <td class="r gain">+${{ projected.investment|floatformat:2 }}</td>
-      {% endwith %}
+      <td class="r gain">{% if changes.investment >= 0 %}+{% else %}-{% endif %}${{ changes.investment|floatformat:2|cut:"-" }}</td>
       <td class="r">{{ growth_rates.investment }}% p.a.</td>
     </tr>
     <tr>
       <td>Stocks</td>
       <td class="r">{{ current.stock|floatformat:2 }}</td>
       <td class="r">{{ projected.stock|floatformat:2 }}</td>
-      <td class="r gain">+${{ projected.stock|floatformat:2 }}</td>
+      <td class="r gain">{% if changes.stock >= 0 %}+{% else %}-{% endif %}${{ changes.stock|floatformat:2|cut:"-" }}</td>
       <td class="r">{{ growth_rates.stock }}% p.a.</td>
     </tr>
     <tr>
       <td>Business</td>
       <td class="r">{{ current.business|floatformat:2 }}</td>
       <td class="r">{{ projected.business|floatformat:2 }}</td>
-      <td class="r gain">+${{ projected.business|floatformat:2 }}</td>
+      <td class="r gain">{% if changes.business >= 0 %}+{% else %}-{% endif %}${{ changes.business|floatformat:2|cut:"-" }}</td>
       <td class="r">{{ growth_rates.business }}% p.a.</td>
     </tr>
     <tr>
       <td>Fixed Assets</td>
       <td class="r">{{ current.fixed_asset|floatformat:2 }}</td>
       <td class="r">{{ projected.fixed_asset|floatformat:2 }}</td>
-      <td class="r gain">+${{ projected.fixed_asset|floatformat:2 }}</td>
+      <td class="r gain">{% if changes.fixed_asset >= 0 %}+{% else %}-{% endif %}${{ changes.fixed_asset|floatformat:2|cut:"-" }}</td>
       <td class="r">{{ growth_rates.fixed_asset }}% p.a.</td>
     </tr>
     <tr>
@@ -314,8 +312,8 @@
       <td>Net Worth</td>
       <td class="r">{{ current.networth|floatformat:2 }}</td>
       <td class="r">{{ projected.networth|floatformat:2 }}</td>
-      <td class="r gain">+${{ projected.gain|floatformat:2 }}</td>
-      <td class="r gain">+{{ projected.gain_pct }}%</td>
+      <td class="r gain">{% if projected.gain >= 0 %}+{% else %}-{% endif %}${{ projected.gain|floatformat:2|cut:"-" }}</td>
+      <td class="r gain">{% if projected.gain_pct is not None %}{{ projected.gain_pct }}%{% else %}—{% endif %}</td>
     </tr>
   </tbody>
 </table>
@@ -339,12 +337,8 @@
       <td>{{ m.date }}</td>
       <td class="r">{{ m.months }}</td>
       <td class="r">{{ m.networth|floatformat:2 }}</td>
-      <td class="r gain">+${{ m.gain|floatformat:2 }}</td>
-      <td class="r gain">
-        {% if current.networth %}
-          +{% widthratio m.gain current.networth 100 %}%
-        {% else %}—{% endif %}
-      </td>
+      <td class="r gain">{% if m.gain >= 0 %}+{% else %}-{% endif %}${{ m.gain|floatformat:2|cut:"-" }}</td>
+      <td class="r gain">{% if m.pct is not None %}{{ m.pct }}%{% else %}—{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
