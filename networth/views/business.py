@@ -165,19 +165,37 @@ class BusinessWithdrawView(LoginRequiredMixin, OpenBusinessMixin, FormView):
 
 
 class BusinessReCapitalizeView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
+    """Start the next financial year of a liquidated business, funded from savings."""
     template_name = 'networth/business_form.html'
     form_class = ReCapitalizeForm
 
+    def get(self, request, *args, **kwargs):
+        return self.refuse_if_not_ready() or super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self.refuse_if_not_ready() or super().post(request, *args, **kwargs)
+
+    def refuse_if_not_ready(self):
+        business = self.get_business()
+        refusal = business.recapitalize_refusal()
+        if refusal:
+            messages.error(self.request, refusal)
+            return redirect('networth-business-detail', pk=business.pk)
+        return None
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['title'] = 'Business Recapitalization'
+        context['title'] = 'Re-capitalize for the Next Year'
         context['business'] = self.get_business()
         return context
 
     def get_success_url(self):
-        return reverse_lazy('networth-home')
+        return reverse('networth-business-detail', kwargs={'pk': self.new_business.pk})
 
     def form_valid(self, form):
         business = self.get_business()
-        business.re_capitalize(**form.cleaned_data)
+        data = form.cleaned_data
+        self.new_business = business.re_capitalize(data['savings'], data['capital'], data['date'])
+        messages.success(self.request, f"{business.name} re-capitalized with {data['capital']} "
+                                       f"for the year starting {data['date']}.")
         return super().form_valid(form)

@@ -148,14 +148,13 @@ class BusinessOwnershipTest(TestCase):
                     self.assertEqual(self.client.post(url, {}).status_code, 404)
 
     def test_owner_can_open_their_business(self):
-        for name in ('networth-business-detail', 'networth-business-liquidate',
-                     'networth-business-re-capitalize'):
+        for name in ('networth-business-detail', 'networth-business-liquidate'):
             with self.subTest(page=name):
                 response = self.client.get(reverse(name, args=[self.business.pk]))
                 self.assertEqual(response.status_code, 200)
 
     def test_savings_dropdowns_offer_only_the_users_accounts(self):
-        for name in ('networth-business-liquidate', 'networth-business-re-capitalize'):
+        for name in ('networth-business-liquidate', 'networth-business-withdraw'):
             with self.subTest(page=name):
                 form = self.client.get(reverse(name, args=[self.business.pk])).context['form']
                 field = 'savings_account' if 'savings_account' in form.fields else 'savings'
@@ -307,7 +306,7 @@ class BusinessTransactionKindTest(TestCase):
         business = self.new_business()
         self.liquidate(business, 0, datetime.datetime(2025, 12, 31))
         url = reverse('networth-business-re-capitalize', args=[business.pk])
-        self.client.post(url, {'savings': self.saving.pk, 'capital': '1000'})
+        self.client.post(url, {'savings': self.saving.pk, 'capital': '1000', 'date': '2026-01-01'})
         new = Business.objects.get(owner=self.owner, is_active=True)
         self.assertNotEqual(new.pk, business.pk)
         self.assertEqual(new.capital(), Money(1000, 'CAD'))
@@ -424,3 +423,100 @@ class BusinessWithdrawTest(TestCase):
             self.assertIn('savings_account', response.context['form'].errors)
         with self.assertRaises(ValueError):
             self.business.withdraw(Money(300, 'CAD'), other_user_saving, timezone.now())
+
+
+class BusinessReCapitalizeTest(TestCase):
+    """Re-capitalizing starts the next financial year of a liquidated business (#32)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA',
+                                                date=datetime.date(2025, 1, 1), description='Bakery')
+        self.url = reverse('networth-business-re-capitalize', args=[self.business.pk])
+        self.detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def liquidate(self):
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(0, 'CAD'),
+                                timestamp=timezone.make_aware(datetime.datetime(2025, 12, 31)))
+        self.saving.refresh_from_db()   # 6000 after the payout
+
+    def recapitalize(self, capital='1200', date='2026-01-01', savings=None):
+        return self.client.post(self.url, {'savings': (savings or self.saving).pk, 'capital': capital, 'date': date})
+
+    def capital_errors(self, response):
+        self.assertEqual(response.status_code, 200)
+        return ' '.join(response.context['form'].errors.get('capital', []))
+
+    def test_unliquidated_business_is_refused(self):
+        self.assertRedirects(self.client.get(self.url), self.detail)
+        self.assertRedirects(self.recapitalize(), self.detail)
+        self.business.refresh_from_db()
+        self.assertTrue(self.business.is_active)               # its capital is not lost
+        self.assertEqual(Business.objects.filter(owner=self.owner).count(), 1)
+
+    def test_starts_next_years_business_linked_to_this_one(self):
+        self.liquidate()
+        form = self.client.get(self.url).context['form']
+        self.assertEqual(form.fields['date'].initial, datetime.date(2026, 1, 1))
+        self.assertQuerySetEqual(form.fields['savings'].queryset, [self.saving])
+
+        response = self.recapitalize('1200', '2026-01-01')
+        new = Business.objects.get(owner=self.owner, is_active=True)
+        self.assertRedirects(response, reverse('networth-business-detail', args=[new.pk]))
+        self.assertEqual(new.previous, self.business)
+        self.assertEqual((new.name, new.date, new.shares, new.unit_cost, new.description),
+                         ('Owner Biz', datetime.date(2026, 1, 1), 12, Money(100, 'CAD'), 'Bakery'))
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(4800, 'CAD'))     # 6000 - 1200: capital == debit
+        entry = new.business_transactions.get()
+        self.assertEqual((entry.kind, entry.amount, entry.timestamp.date()),
+                         (BusinessTransaction.FUND, Money(1200, 'CAD'), datetime.date(2026, 1, 1)))
+
+    def test_cannot_recapitalize_the_same_year_twice(self):
+        self.liquidate()
+        self.recapitalize()
+        self.assertRedirects(self.recapitalize(), self.detail)
+        self.assertEqual(Business.objects.filter(owner=self.owner).count(), 2)
+
+    def test_capital_must_be_whole_shares_and_affordable(self):
+        self.liquidate()
+        errors = self.capital_errors(self.recapitalize('1250'))
+        self.assertIn('CA$1,200.00', errors)
+        self.assertIn('CA$1,300.00', errors)
+        self.assertIn('Insufficient', self.capital_errors(self.recapitalize('6100')))
+        self.assertEqual(Business.objects.filter(owner=self.owner).count(), 1)
+
+    def test_missing_account_or_early_date_is_a_form_error(self):
+        self.liquidate()
+        response = self.client.post(self.url, {'capital': '1200', 'date': '2026-01-01'})
+        self.assertIn('savings', response.context['form'].errors)
+        response = self.recapitalize(date='2024-12-31')
+        self.assertIn('date', response.context['form'].errors)
+
+    def test_business_liquidated_before_liquidation_closed_it(self):
+        # Before #28 a liquidated business stayed active; it can still move on, and is closed then
+        BusinessTransaction.objects.create(user=self.owner, business=self.business, amount=Money(1000, 'CAD'),
+                                           transaction_type='DR', kind=BusinessTransaction.LIQUIDATE)
+        self.recapitalize()
+        self.business.refresh_from_db()
+        self.assertFalse(self.business.is_active)
+        self.assertTrue(hasattr(self.business, 'next_year'))
+
+    def test_next_year_after_29_february(self):
+        self.business.date = datetime.date(2024, 2, 29)
+        self.assertEqual(self.business.next_year_start(), datetime.date(2025, 2, 28))
+
+    def test_migration_links_past_recapitalizations(self):
+        from django.apps import apps
+        link = import_module('networth.migrations.0019_business_previous').link_past_recapitalizations
+        later = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10, unit_cost=Money(100, 'CAD'),
+                                        host_country='CA', date=datetime.date(2026, 1, 1),
+                                        description='Re-capitalized from Owner Biz of 2025-01-01')
+        link(apps, None)
+        later.refresh_from_db()
+        self.assertEqual(later.previous, self.business)

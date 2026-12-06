@@ -504,6 +504,9 @@ class Business(models.Model):
     host_country = models.CharField(max_length=2)
     description = models.CharField(max_length=250, default='')
     is_active = models.BooleanField(default=True)
+    # Each row is one financial year; re-capitalizing starts the next year's row
+    previous = models.OneToOneField('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='next_year')
 
 
     def __str__(self):
@@ -649,55 +652,76 @@ class Business(models.Model):
             savings_account.value += amount
             savings_account.save()
 
-    def re_capitalize(self, **form_data):
-        """
-            Creates a new business from this business using the capital from 
-            the selected savings account. 
-        """
-        capital = Money(form_data['capital'], form_data['savings'].value.currency)
-        timestamp = timezone.now()
+    def next_year_start(self):
+        """Start date of the next financial year: one year on, or 28 Feb for a 29 Feb start."""
+        try:
+            return self.date.replace(year=self.date.year + 1)
+        except ValueError:
+            return self.date.replace(year=self.date.year + 1, day=28)
 
-        # convert decimal form value to shares
-        unit_cost = self.unit_cost.amount
-        shares = int(form_data['capital']/unit_cost)
-        
-        # Create business from source with new capitalization
-        new_business = Business.objects.create(
-            owner = self.owner,
-            name = self.name,
-            date = self.date.replace(year=self.date.year+1),
-            shares = shares,
-            unit_cost = self.unit_cost,
-            host_country = self.host_country,
-            description = f'Re-capitalized from {self.name} of {self.date}',
-        )
+    def recapitalize_refusal(self):
+        """Why this business can't be re-capitalized, or None if it can."""
+        if hasattr(self, 'next_year'):
+            return f'{self.name} of {self.date} has already been re-capitalized.'
+        # A Liquidation entry (not is_active) is the test, so businesses liquidated before
+        # liquidation closed them can still move on to the next year
+        if not self.business_transactions.filter(kind=BusinessTransaction.LIQUIDATE).exists():
+            return f'Liquidate {self.name} before re-capitalizing it for the next year.'
+        return None
 
-        BusinessTransaction.objects.create(
-            user = self.owner,
-            business = new_business,
-            amount = capital,
-            description = f'Recapitalization of {self.name}',
-            timestamp = timestamp,
-            transaction_type = 'CR',
-            kind = BusinessTransaction.FUND,
-        )
+    def re_capitalize(self, savings, capital: Money, start_date):
+        """Fund the next financial year of a liquidated business from savings: a new
+        Business row linked back to this one. Returns the new business."""
+        refusal = self.recapitalize_refusal()
+        if refusal:
+            raise ValueError(refusal)
+        shares = self.shares_for(capital)
+        if savings.owner_id != self.owner_id or savings.value.currency != capital.currency:
+            raise ValueError(f'Fund it from one of your own {capital.currency} savings accounts')
+        if savings.value < capital:
+            raise ValueError(f'Insufficient funds in {savings}')
 
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = form_data['savings'],
-            amount = capital,
-            description = f'Recapitalization of {self.name}',
-            timestamp = timestamp,
-            transaction_type = 'DR' 
-        )
+        timestamp = timezone.make_aware(datetime.combine(start_date, time()))
+        with db_transaction.atomic():
+            new_business = Business.objects.create(
+                owner=self.owner,
+                name=self.name,
+                date=start_date,
+                shares=shares,
+                unit_cost=self.unit_cost,
+                host_country=self.host_country,
+                description=self.description,
+                previous=self,
+            )
 
-        form_data['savings'].value -= capital
-        form_data['savings'].save()
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=new_business,
+                amount=capital,
+                description=f'Recapitalization of {self.name}',
+                timestamp=timestamp,
+                transaction_type='CR',
+                kind=BusinessTransaction.FUND,
+            )
 
-        # deactivate source business
-        self.is_active = False
-        self.save()
-        
+            SavingsTransaction.objects.create(
+                user=self.owner,
+                savings=savings,
+                amount=capital,
+                description=f'Recapitalization of {self.name}',
+                timestamp=timestamp,
+                transaction_type='DR'
+            )
+
+            savings.value -= capital
+            savings.save()
+
+            if self.is_active:
+                self.is_active = False
+                self.save()
+
+        return new_business
+
 # Object needed for Fixed Asset     
 class Rent(models.Model):
     amount = models.DecimalField(max_digits=12, decimal_places=2)

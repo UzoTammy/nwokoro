@@ -469,6 +469,18 @@ class BusinessLiquidateForm(forms.Form):
         cleaned_data['value'] = Money(value, self.currency)
         return cleaned_data
 
+def whole_shares_error(amount, unit_cost, limit=None):
+    """Business capital moves in whole shares. Returns an error suggesting the nearest
+    valid amounts (below `limit`, if given) when `amount` isn't a multiple of `unit_cost`."""
+    shares, remainder = divmod(amount.amount, unit_cost.amount)
+    if not remainder:
+        return None
+    options = [unit_cost * n for n in (shares, shares + 1)]
+    options = [str(m) for m in options if m.amount > 0 and (limit is None or m.amount < limit.amount)]
+    message = f'Capital moves in whole shares of {unit_cost}, so the amount must be a multiple of it.'
+    return message + (f" Try {' or '.join(options)}." if options else '')
+
+
 class BusinessWithdrawForm(forms.Form):
     amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
                                 widget=forms.NumberInput())
@@ -502,35 +514,46 @@ class BusinessWithdrawForm(forms.Form):
             raise ValidationError(
                 f'That is all of the capital ({capital}). To take everything out, liquidate the business.')
 
-        shares, remainder = divmod(amount.amount, unit_cost.amount)
-        if remainder:
-            lower, upper = unit_cost * shares, unit_cost * (shares + 1)
-            options = [str(m) for m in (lower, upper) if Decimal('0') < m.amount < capital.amount]
-            raise ValidationError(
-                f'Capital moves in whole shares of {unit_cost}, so the amount must be a multiple of it. '
-                f"Try {' or '.join(options)}.")
+        error = whole_shares_error(amount, unit_cost, limit=capital)
+        if error:
+            raise ValidationError(error)
         return amount
 
 
 class ReCapitalizeForm(forms.Form):
     savings = forms.ModelChoiceField(queryset=Saving.objects.none(), label='From')
-    capital = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(), min_value=0.0)
-    
+    capital = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(),
+                                 min_value=Decimal('0.01'))
+    date = forms.DateField(label='Next year starts', widget=forms.DateInput(attrs={'type': 'date'}))
 
     def __init__(self, *args, **kwargs):
-        business = kwargs.pop('business')
+        self.business = kwargs.pop('business')
         user = kwargs.pop('user')
         super().__init__(*args, **kwargs)
 
-        self.fields['savings'].queryset = Saving.objects.filter(
-            owner=user, value_currency=business.unit_cost.currency)
+        unit_cost = self.business.unit_cost
+        self.fields['savings'].queryset = Saving.objects.filter(owner=user, value_currency=unit_cost.currency)
+        self.fields['capital'].help_text = f'In {unit_cost.currency}, a whole multiple of the unit cost ({unit_cost}).'
+        self.fields['date'].initial = self.business.next_year_start()
 
-    
-    def clean_capital(self):
-        if self.cleaned_data['capital'] > self.cleaned_data['savings'].value.amount:
-            raise ValidationError("Insufficient fund for recapitalization")
-        return self.cleaned_data['capital']            
- 
+    def clean(self):
+        cleaned_data = super().clean()
+        savings, capital, start = (cleaned_data.get(k) for k in ('savings', 'capital', 'date'))
+
+        if start and start <= self.business.date:
+            self.add_error('date', f'The next year must start after {self.business.date}.')
+
+        if capital is not None:
+            capital = Money(capital, self.business.unit_cost.currency)
+            error = whole_shares_error(capital, self.business.unit_cost)
+            if error:
+                self.add_error('capital', error)
+            elif savings and capital > savings.value:
+                self.add_error('capital', f'Insufficient funds: {savings} has {savings.value}.')
+            else:
+                cleaned_data['capital'] = capital
+        return cleaned_data
+
 
 class BorrowedFundForm(forms.ModelForm):
     savings_account = forms.ModelChoiceField(queryset=Saving.objects.none())
