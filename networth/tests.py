@@ -1979,3 +1979,49 @@ class InvestmentLifecycleTest(InvestmentTestBase):
         self.assertEqual(context['investments'], [matured, current])
         self.assertEqual([(row['investment'], row['earned']) for row in context['closed']], [(done, Money(10, 'CAD'))])
         self.assertTrue(self.client.get(reverse('networth-investment-detail', args=[done.pk])).context['earned'])
+
+
+class FixRolloverEarningsTest(InvestmentTestBase):
+    """Rollovers made before the fix get their interest counted as earnings."""
+
+    def old_rollover(self, inv, start, interest, reinvest):
+        """What the old rollover code wrote: a CR on the old investment, nothing on the new."""
+        from .models import InvestmentTransaction, start_of_day
+        when = start_of_day(start)
+        inv.is_active = False
+        inv.save()
+        if reinvest:
+            InvestmentTransaction.objects.create(user=self.owner, investment=inv, amount=inv.principal + interest,
+                                                 timestamp=when, transaction_type='CR',
+                                                 description='Principal and interest reinvested')
+            principal = inv.principal + interest
+        else:
+            description = f'Interest from {inv}'
+            InvestmentTransaction.objects.create(user=self.owner, investment=inv, amount=inv.principal,
+                                                 timestamp=when, transaction_type='CR', description=description)
+            SavingsTransaction.objects.create(user=self.owner, savings=self.payout, amount=interest, timestamp=when,
+                                              transaction_type='CR', description=description)
+            principal = inv.principal
+        return Investment.objects.create(owner=self.owner, holder=inv.holder, principal=principal, rate=4,
+                                         start_date=start, duration=365, host_country='CA', category='GIC')
+
+    def test_old_rollovers_are_repaired(self):
+        from django.core.management import call_command
+        from io import StringIO
+        first = self.invest(start=datetime.date(2024, 1, 1))
+        second = self.old_rollover(first, datetime.date(2025, 1, 1), Money(50, 'CAD'), reinvest=False)
+        third = self.old_rollover(second, datetime.date(2026, 1, 1), Money(40, 'CAD'), reinvest=True)
+
+        call_command('fix_rollover_earnings', stdout=StringIO())          # dry run changes nothing
+        self.assertIsNone(first.earned())
+
+        call_command('fix_rollover_earnings', '--fix', stdout=StringIO())
+        self.assertEqual((first.earned(), second.earned()), (Money(50, 'CAD'), Money(40, 'CAD')))
+        self.assertEqual([e.transaction_type for e in second.ledger()], ['CR', 'DR'])
+        self.assertEqual(third.investment_transactions.get().amount, Money(1040, 'CAD'))
+        self.assertEqual(AggregatedAsset(self.owner, 2025).investments()[1].amount.quantize(Decimal('0.01')),
+                         Decimal('35.71'))                                 # 50 CAD at 1.4
+
+        out = StringIO()
+        call_command('fix_rollover_earnings', '--fix', stdout=out)          # nothing left to do
+        self.assertIn('No old rollovers', out.getvalue())
