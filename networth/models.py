@@ -106,38 +106,44 @@ class Saving(models.Model):
             transaction_type = 'DR'
         )
 
-    def create_business(self, name, shares, unit_cost, date):
-        
-        business = Business.objects.create(
-            owner = self.owner,
-            name = name,
-            shares = shares,
-            unit_cost = unit_cost,
-            date = date,
-            host_country = self.host_country,
-        )
+    def create_business(self, name, shares, unit_cost, date, host_country=None):
+        """Start a business funded from this account. `host_country` is where the business
+        is (independent of currency); it defaults to this account's location.
+        Returns the new business."""
+        timestamp = timezone.make_aware(datetime.combine(date, time()))
 
-        BusinessTransaction.objects.create(
-            user = self.owner,
-            business = business,
-            amount = business.capital(),
-            description = f'Funds from {self.holder} on {date}',
-            timestamp = date,
-            transaction_type = 'CR',
-            kind = BusinessTransaction.FUND,
-        )
+        with db_transaction.atomic():
+            business = Business.objects.create(
+                owner = self.owner,
+                name = name,
+                shares = shares,
+                unit_cost = unit_cost,
+                date = date,
+                host_country = host_country or self.host_country,
+            )
 
-        self.value -= business.capital()
-        self.save()
+            BusinessTransaction.objects.create(
+                user = self.owner,
+                business = business,
+                amount = business.capital(),
+                description = f'Funds from {self.holder} on {date}',
+                timestamp = timestamp,
+                transaction_type = 'CR',
+                kind = BusinessTransaction.FUND,
+            )
 
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = business.capital(),
-            description = f'Funds to {business.name} on {date}',
-            timestamp = date,
-            transaction_type = 'DR'
-        )
+            self.value -= business.capital()
+            self.save()
+
+            SavingsTransaction.objects.create(
+                user = self.owner,
+                savings = self,
+                amount = business.capital(),
+                description = f'Funds to {business.name} on {date}',
+                timestamp = timestamp,
+                transaction_type = 'DR'
+            )
+        return business
 
     def create_fixed_asset(self, name, value, date):
         

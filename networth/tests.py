@@ -1,5 +1,6 @@
 """Per-user asset locations (networth/locations.py and the Preferences page)."""
 import datetime
+import warnings
 from decimal import Decimal
 from importlib import import_module
 
@@ -532,7 +533,7 @@ class BusinessHistoryTest(TestCase):
         self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
                                             value=Money(5000, 'CAD'))
         self.saving.create_business(name='Biz', shares=10, unit_cost=Money(100, 'CAD'),
-                                    date=timezone.make_aware(datetime.datetime(2025, 1, 1)))
+                                    date=datetime.date(2025, 1, 1))
         self.business = Business.objects.get(owner=self.owner)
         self.client.force_login(self.owner)
 
@@ -817,3 +818,60 @@ class BusinessInjectTest(TestCase):
     def test_injection_is_not_counted_as_earnings(self):
         self.inject('300')
         self.assertEqual(AggregatedAsset(self.owner, 2026).business(), (Money(0, 'USD'), Money(0, 'USD')))
+
+
+class BusinessCreateTest(TestCase):
+    """Starting a business from a savings account (#37)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        add_location(self.owner, 'GH', 'Ghana')
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.url = reverse('networth-business-create', args=[self.saving.pk])
+        self.client.force_login(self.owner)
+
+    def create(self, **overrides):
+        data = {'name': 'Bakery', 'date': '2026-03-15', 'shares': '10', 'unit_cost_0': '100',
+                'unit_cost_1': 'CAD', 'host_country': 'GH'}
+        data.update(overrides)
+        return self.client.post(self.url, data)
+
+    def test_creates_business_and_lands_on_its_page(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)       # no naive-datetime warning
+            response = self.create()
+        business = Business.objects.get(owner=self.owner)
+        self.assertRedirects(response, reverse('networth-business-detail', args=[business.pk]))
+        self.assertEqual((business.name, business.date, business.capital()),
+                         ('Bakery', datetime.date(2026, 3, 15), Money(1000, 'CAD')))
+        self.assertEqual(business.host_country, 'GH')            # the chosen location, not the account's
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(4000, 'CAD'))
+
+        local = timezone.get_default_timezone()
+        for entry in (business.business_transactions.get(), SavingsTransaction.objects.get(savings=self.saving)):
+            self.assertTrue(timezone.is_aware(entry.timestamp))
+            self.assertEqual(entry.timestamp.astimezone(local).date(), datetime.date(2026, 3, 15))
+
+    def test_duplicate_active_name_is_rejected_but_closed_ones_are_fine(self):
+        Business.objects.create(owner=self.owner, name='Bakery', shares=1, unit_cost=Money(1, 'CAD'),
+                                host_country='CA', is_active=False)
+        Business.objects.create(owner=self.owner, name='Shop', shares=1, unit_cost=Money(1, 'CAD'),
+                                host_country='CA')
+        response = self.create(name='shop ')
+        self.assertIn('name', response.context['form'].errors)
+        self.assertEqual(self.create().status_code, 302)        # 'Bakery' only exists closed
+
+    def test_invalid_shares_or_unit_cost_is_a_form_error(self):
+        for overrides in ({'shares': 'abc'}, {'unit_cost_0': ''}):
+            with self.subTest(**overrides):
+                response = self.create(**overrides)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.context['form'].errors)
+        self.assertFalse(Business.objects.filter(owner=self.owner).exists())
+
+    def test_insufficient_funds_and_currency_mismatch(self):
+        self.assertIn('Insufficient', str(self.create(shares='60').context['form'].non_field_errors()))
+        self.assertIn('Currency mismatch', str(self.create(unit_cost_1='NGN').context['form'].non_field_errors()))

@@ -306,21 +306,26 @@ class BusinessCreateForm(forms.ModelForm):
         self.savings_account = kwargs.pop('savings_account')
         super().__init__(*args, **kwargs)
 
-        # if self.user:
-        #     preference = Preference.objects.get(user=self.user)
-        #     names = [(name, name) for name in preference.investment_holders]
-        #     self.fields['holder'].choices = names
-        #     self.fields['holder'].label = 'Company Name'
-        
+    def clean_name(self):
+        name = self.cleaned_data['name'].strip()
+        clash = Business.objects.filter(owner=self.savings_account.owner, is_active=True, name__iexact=name)
+        if clash.exists():
+            raise ValidationError(f'You already have an active business called {clash.first().name}.')
+        return name
 
     def clean(self):
-        if self.savings_account.value.currency != self.cleaned_data['unit_cost'].currency:
+        cleaned_data = super().clean()
+        unit_cost, shares = cleaned_data.get('unit_cost'), cleaned_data.get('shares')
+        if unit_cost is None or shares is None:
+            return cleaned_data   # the field errors already explain what's wrong
+
+        if self.savings_account.value.currency != unit_cost.currency:
             raise ValidationError(
                 "Currency mismatch: A foreign account cannot be used to establish a business")
 
-        if self.savings_account.value < self.cleaned_data['unit_cost'] * self.cleaned_data['shares']:
-            raise ValidationError(
-                f"Insufficient fund in saving account. You need {self.cleaned_data['unit_cost'] * self.cleaned_data['shares']}")
+        if self.savings_account.value < unit_cost * shares:
+            raise ValidationError(f"Insufficient fund in saving account. You need {unit_cost * shares}")
+        return cleaned_data
 
 class FixedAssetCreateForm(forms.ModelForm):
     date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))

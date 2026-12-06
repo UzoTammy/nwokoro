@@ -73,7 +73,6 @@ class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
 
 
 class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
-    success_url = reverse_lazy('networth-home')
     form_class = BusinessCreateForm
     template_name = 'networth/business_form.html'
 
@@ -93,16 +92,19 @@ class BusinessCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
         kwargs['savings_account'] = self.get_savings_account()
         return kwargs
 
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.business.pk})
+
     def form_valid(self, form):
-        form.instance.owner = self.request.user
-        savings_account = self.get_savings_account()
-        savings_account.create_business(
-            name=form.cleaned_data['name'],
-            shares=form.cleaned_data['shares'],
-            unit_cost=form.cleaned_data['unit_cost'],
-            date=form.cleaned_data['date'],
+        data = form.cleaned_data
+        self.business = self.get_savings_account().create_business(
+            name=data['name'],
+            shares=data['shares'],
+            unit_cost=data['unit_cost'],
+            date=data['date'],
+            host_country=data['host_country'],
         )
-        messages.success(self.request, 'Business started successfully !!!')
+        messages.success(self.request, f'{self.business.name} started with capital of {self.business.capital()}.')
         return super().form_valid(form)
 
 
