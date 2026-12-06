@@ -1,33 +1,100 @@
 {% extends 'core/base.html' %}
-{% load custom_tag %}
 
 {% block content %}
-<div class="container">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-8">
-            <h3>{{object}}</h3>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Borrower<span class="float-right">{{object.source}}</span></li>
-                <li class="list-group-item">Borrowed Amount<span class="float-right">{{object.borrowed_amount}}</span></li>
-                <li class="list-group-item">Settlement Amount<span class="float-right">{{object.settlement_amount}}</span></li>
-                <li class="list-group-item">Date<span class="float-right">{{object.date}}</span></li>
-                <li class="list-group-item">Terminal Date<span class="float-right">{{object.terminal_date}}</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                <li class="list-group-item">Borrowed Into<span class="float-right">{{object.savings_account}}</span></li>
-                {% if object.description %}
-                <li class="list-group-item text-center">{{object.description}}</li>
-                {% endif %}
-                <hr>
-              </ul>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>
+                Loan from {{object.source}}
+                {% if not object.is_active %}<span class="badge badge-secondary">Settled</span>
+                {% elif object.is_overdue %}<span class="badge badge-danger">Overdue</span>
+                {% elif object.is_due_soon %}<span class="badge badge-warning">Due soon</span>
+                {% else %}<span class="badge badge-success">Active</span>{% endif %}
+            </h3>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
+
             <div class="row">
-                <div class="col">
-                    <a class="btn btn-outline-dark" href="{% url 'networth-liability-update' object.pk %}">Update</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-liability-repay' object.pk %}">Repay</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-investment-terminate' object.pk %}">Close</a>
-                    <a class="btn btn-outline-dark float-right" href="{% url 'networth-home' %}">Back</a>
-                    
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Still owed<span class="float-right font-weight-bold">{{object.settlement_amount}}</span></li>
+                        <li class="list-group-item">Due by
+                            <span class="float-right {% if object.is_overdue %}text-danger font-weight-bold{% endif %}">{{object.terminal_date|date:"Y-m-d"}}</span></li>
+                        {% if repaid_pct is not None %}
+                        <li class="list-group-item">Repaid
+                            <div class="progress mt-1" style="height: 8px;">
+                                <div class="progress-bar bg-success" role="progressbar" style="width: {{repaid_pct}}%"
+                                     aria-valuenow="{{repaid_pct}}" aria-valuemin="0" aria-valuemax="100"></div>
+                            </div>
+                            <small class="text-muted">{{repaid_pct}}%</small>
+                        </li>
+                        {% endif %}
+                        <li class="list-group-item">Borrowed on<span class="float-right">{{object.date|date:"Y-m-d"}}</span></li>
+                        {% if settled_on %}<li class="list-group-item">Settled on<span class="float-right">{{settled_on|date:"Y-m-d"}}</span></li>{% endif %}
+                        <li class="list-group-item">Location<span class="float-right">{{object.host_country}}</span></li>
+                        <li class="list-group-item">Paid into<span class="float-right">{{object.savings_account.holder}}</span></li>
+                    </ul>
+                </div>
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Borrowed<span class="float-right">{{totals.borrowed}}</span></li>
+                        <li class="list-group-item">Interest and charges<span class="float-right">{{totals.charges}}</span></li>
+                        <li class="list-group-item">Repaid<span class="float-right">{{totals.repaid}}</span></li>
+                        {% if totals.forgiven.amount %}<li class="list-group-item">Forgiven<span class="float-right">{{totals.forgiven}}</span></li>{% endif %}
+                    </ul>
                 </div>
             </div>
+
+            <div class="my-3">
+                {% if object.is_active %}
+                <a class="btn btn-dark" href="{% url 'networth-liability-repay' object.pk %}">Repay</a>
+                <a class="btn btn-outline-dark" href="{% url 'networth-liability-borrow-more' object.pk %}">Borrow More</a>
+                <a class="btn btn-outline-dark" href="{% url 'networth-liability-charge' object.pk %}">Add Interest / Charge</a>
+                <a class="btn btn-outline-dark" href="{% url 'networth-liability-forgive' object.pk %}">Forgiven</a>
+                {% endif %}
+                <a class="btn btn-outline-dark" href="{% url 'networth-liability-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'liability-list' %}">Back</a>
+            </div>
+
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Kind</th>
+                            <th>Description</th>
+                            <th class="text-right">Added</th>
+                            <th class="text-right">Paid off</th>
+                            <th class="text-right">Owed</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in ledger %}
+                        <tr>
+                            <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{row.entry.get_kind_display}}</td>
+                            <td>{{row.entry.description}}{% if row.entry.reversed_by %} <span class="badge badge-secondary">reversed</span>{% endif %}</td>
+                            <td class="text-right">{% if row.entry.transaction_type == 'DR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right">{% if row.entry.transaction_type == 'CR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right">{{row.owed}}</td>
+                            <td class="text-right">
+                                {% if reversible and row.entry.pk == reversible.pk %}
+                                <a class="small" href="{% url 'networth-liability-reverse' object.pk row.entry.pk %}">Reverse</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No transactions recorded.</p>
+            {% endif %}
+            {% if unaccounted.amount %}
+            <p class="small text-muted">What is owed differs from the transactions by {{unaccounted}}, from older changes made without a transaction.</p>
+            {% endif %}
         </div>
     </div>
 </div>

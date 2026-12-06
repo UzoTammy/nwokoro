@@ -895,50 +895,157 @@ class ReCapitalizeForm(forms.Form):
         return cleaned_data
 
 
-class BorrowedFundForm(forms.ModelForm):
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none())
-    
-    date = forms.DateTimeField(widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-                               initial=timezone.now)
-    terminal_date = forms.DateTimeField(widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-                               initial=timezone.now() + timezone.timedelta(days=365),
-                               help_text=' default is 1 year from today')
-    
+class LiabilityCreateForm(forms.ModelForm):
+    """Borrow money into a savings account."""
+    date = date_time_field('Date borrowed')
+    terminal_date = forms.DateTimeField(label='Due by', widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+                                        initial=lambda: timezone.now() + datetime.timedelta(days=365))
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into')
+
     class Meta:
         model = BorrowedFund
-        fields = ['date', 'source', 'host_country', 'borrowed_amount', 'settlement_amount', 'terminal_date', 'description']
+        fields = ['source', 'borrowed_amount', 'settlement_amount', 'date', 'terminal_date', 'savings_account',
+                  'host_country', 'description']
+        labels = {'source': 'Lender', 'borrowed_amount': 'Amount borrowed', 'settlement_amount': 'Total to repay'}
+        help_texts = {'settlement_amount': 'The amount borrowed plus the interest agreed.'}
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        self.user = kwargs.pop('user')
+        savings_account = kwargs.pop('savings_account', None)
+        super().__init__(*args, **kwargs)
+        self.fields['savings_account'].queryset = Saving.objects.filter(owner=self.user)
+        if savings_account is not None:
+            currency = str(savings_account.value.currency)
+            # The view swaps in its own location field, so preset through `initial`
+            self.initial.setdefault('savings_account', savings_account.pk)
+            self.initial.setdefault('borrowed_amount', [None, currency])
+            self.initial.setdefault('settlement_amount', [None, currency])
+            self.initial.setdefault('host_country', savings_account.host_country)
+
+    def clean(self):
+        cleaned_data = super().clean()
+        amount, settle = cleaned_data.get('borrowed_amount'), cleaned_data.get('settlement_amount')
+        savings = cleaned_data.get('savings_account')
+        start, due = cleaned_data.get('date'), cleaned_data.get('terminal_date')
+        if amount is not None:
+            if amount.amount <= 0:
+                self.add_error('borrowed_amount', 'Enter an amount above zero.')
+            elif savings is not None and savings.value.currency != amount.currency:
+                self.add_error('savings_account', f'Choose an account in {amount.currency}.')
+            if settle is not None:
+                if settle.currency != amount.currency:
+                    self.add_error('settlement_amount', f'Use the same currency as the amount borrowed.')
+                elif settle < amount:
+                    self.add_error('settlement_amount', 'Cannot be less than the amount borrowed.')
+        if start and due and due < start:
+            self.add_error('terminal_date', 'The due date cannot be before the loan date.')
+        return cleaned_data
+
+
+class LiabilityUpdateForm(forms.ModelForm):
+    """Edit the details. Amounts change through repay, borrow more, charge or forgive so
+    the ledger keeps track of them."""
+    terminal_date = forms.DateTimeField(label='Due by', widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}))
+
+    class Meta:
+        model = BorrowedFund
+        fields = ['source', 'terminal_date', 'host_country', 'description']
+        labels = {'source': 'Lender'}
+
+    def __init__(self, *args, **kwargs):
+        kwargs.pop('loan', None)
+        kwargs.pop('user', None)
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial['terminal_date'] = timezone.localtime(self.instance.terminal_date).strftime('%Y-%m-%dT%H:%M')
+
+    def clean_terminal_date(self):
+        due = self.cleaned_data['terminal_date']
+        if due < self.instance.date:
+            raise ValidationError('The due date cannot be before the loan date.')
+        return due
+
+
+class LiabilityFormMixin:
+    """Forms for one loan: amounts are in its currency, cash moves through the owner's
+    savings accounts in that currency."""
+    paying_out = False      # whether the savings account pays (needs the funds)
+    within_balance = False  # whether the amount comes off what is owed (can't exceed it)
+
+    def __init__(self, *args, **kwargs):
+        self.loan = kwargs.pop('loan')
+        self.user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        self.currency = self.loan.settlement_amount.currency
+        if 'savings_account' in self.fields:
+            qs = Saving.objects.filter(owner=self.user, value_currency=self.currency)
+            self.fields['savings_account'].queryset = qs
+            self.fields['savings_account'].initial = qs.first()
+        if 'amount' in self.fields and not self.fields['amount'].help_text:
+            self.fields['amount'].help_text = f'In {self.currency}. {self.loan.settlement_amount} is owed.'
+
+    def clean_amount(self):
+        amount = Money(self.cleaned_data['amount'], self.currency)
+        if self.within_balance and amount > self.loan.settlement_amount:
+            raise ValidationError(f'Only {self.loan.settlement_amount} is owed.')
+        return amount
+
+    def clean(self):
+        cleaned_data = super().clean()
+        amount, savings = cleaned_data.get('amount'), cleaned_data.get('savings_account')
+        if self.paying_out and amount is not None and savings is not None and savings.value < amount:
+            self.add_error('amount', f'Insufficient funds: {savings.holder} has {savings.value}.')
+        return cleaned_data
+
+
+class LiabilityRepayForm(LiabilityFormMixin, forms.Form):
+    paying_out = within_balance = True
+    amount = amount_field()
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid from')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['amount'].initial = self.loan.settlement_amount.amount
+
+
+class LiabilityBorrowMoreForm(LiabilityFormMixin, forms.Form):
+    amount = amount_field(help_text='Added to what is owed. Record any interest on it as a charge.')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+
+class LiabilityChargeForm(LiabilityFormMixin, forms.Form):
+    amount = amount_field(help_text='Interest, a penalty or a fee added to what is owed. No cash moves.')
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200)
+
+
+class LiabilityForgiveForm(LiabilityFormMixin, forms.Form):
+    within_balance = True
+    amount = amount_field(help_text='Taken off what is owed without paying it, e.g. a discount '
+                                    'for settling early. No cash moves.')
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200)
+
+
+class LiabilityReverseForm(LiabilityFormMixin, forms.Form):
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200, help_text='Why the entry is being undone.')
+
+    def __init__(self, *args, **kwargs):
+        self.entry = kwargs.pop('entry')
         super().__init__(*args, **kwargs)
 
-        if self.pk:
-            self.savings_account = Saving.objects.filter(pk=self.pk)
-            self.fields['savings_account'].queryset = self.savings_account
-            self.fields['savings_account'].initial = self.savings_account.first()
-            self.fields['borrowed_amount'].initial = Money(0.00, self.savings_account.first().value.currency)
-            self.fields['settlement_amount'].initial = Money(0.00, self.savings_account.first().value.currency)
-            self.fields['savings_account'].disabled = True
-            
+    def clean_timestamp(self):
+        timestamp = self.cleaned_data['timestamp']
+        if timestamp < self.entry.timestamp:
+            raise ValidationError(f'The reversal cannot be dated before the entry '
+                                  f'({timezone.localtime(self.entry.timestamp):%Y-%m-%d %H:%M}).')
+        return timestamp
 
-    def clean_borrowed_amount(self):
-        if self.cleaned_data['borrowed_amount'].currency != self.savings_account.first().value.currency:
-            raise ValidationError('Currency mismatch error')
-        return self.cleaned_data['borrowed_amount']
-        
-    def clean_settlement_amount(self):
-        if self.cleaned_data['settlement_amount'].currency != self.savings_account.first().value.currency:
-            raise ValidationError('Currency mismatch error')
-        if self.cleaned_data['settlement_amount'] < self.cleaned_data['borrowed_amount']:
-            raise ValidationError("Borrowed amount cannot be less than settlement amount")
-        
-        return self.cleaned_data['settlement_amount']  
-    
-    def clean_terminal_date(self):
-        if self.cleaned_data['terminal_date'] < self.cleaned_data['date']:
-            raise ValidationError("Settlement date must be a date in the future")
-        return self.cleaned_data['terminal_date']
-           
 class RewardFundForm(forms.ModelForm):
     date = forms.DateTimeField(
         widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
@@ -984,42 +1091,6 @@ class InjectFundForm(forms.ModelForm):
             raise ValidationError("Inconsistent currency error")
         return self.cleaned_data['amount']
 
-class LiabilityRepayForm(forms.ModelForm):
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='From')
-    amount = forms.DecimalField(
-        max_digits=12, decimal_places=2, initial=0.0, 
-        help_text='Must be less than settlement amount'
-    )
-    date = forms.DateTimeField(widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-                               initial=timezone.now)
-    description = forms.CharField(max_length=250)
-
-    def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        super().__init__(*args, **kwargs)
-
-        if self.pk:
-            self.bf = BorrowedFund.objects.get(pk=self.pk)
-            self.fields['settlement_amount'].initial = self.bf.settlement_amount
-            self.fields['settlement_amount'].disabled = True
-            savings = Saving.objects.filter(value_currency=self.bf.settlement_amount.currency)
-            self.fields['savings_account'].queryset = savings
-            self.fields['savings_account'].initial = savings.first()
-            
-            
-    class Meta:
-        model = BorrowedFund
-        fields = ['settlement_amount']
-
-    def clean_amount(self):
-        self.cleaned_data['amount'] = Money(self.cleaned_data['amount'], self.cleaned_data['settlement_amount'].currency)
-        if self.cleaned_data['amount'] > self.cleaned_data['settlement_amount']:
-            raise ValidationError("Excess repayment error") 
-        return self.cleaned_data['amount']
-    
-    def clean(self):
-        self.cleaned_data['owner'] = self.bf.owner
-    
 class SavingsCounterTransferForm(forms.Form):
     receiver_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))
     donor_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))

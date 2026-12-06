@@ -25,10 +25,11 @@ from .fixed_assets import (
     FixedAssetRevalueView, FixedAssetImproveView, FixedAssetExpenseView, FixedAssetSellView, FixedAssetReverseView,
 )
 from .liabilities import (
-    LiabilityListView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
+    LiabilityListView, LiabilityCreateView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
+    LiabilityBorrowMoreView, LiabilityChargeView, LiabilityForgiveView, LiabilityReverseView,
 )
 from .external_funds import (
-    ExternalFundHome, RewardFundView, InjectFundView, BorrowedFundView, RewardFundListView,
+    ExternalFundHome, RewardFundView, InjectFundView, RewardFundListView,
 )
 from .reports import (
     AnnualReportView, InstitutionReportView, PDFNetworthReport, email_report_preview,

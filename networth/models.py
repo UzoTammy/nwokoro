@@ -155,39 +155,12 @@ class Saving(models.Model):
             description=description, growth_rate=growth_rate, savings_account=self,
         )
 
-    def borrow(self, source, amount, settlement_amount, date, terminal_date, description):
-        # create borrowed fund
-        bf = BorrowedFund.objects.create(
-            owner=self.owner,
-            source=source,
-            borrowed_amount=amount,
-            settlement_amount=settlement_amount,
-            date=date,
-            savings_account=self,
-            terminal_date=terminal_date,
-            description=description
-        )
-        # record the transaction
-        BorrowedFundTransaction.objects.create(
-            user=self.owner,
-            borrowed_fund=bf,
-            amount=amount,
-            description=f'Borrowed funds from {bf.source}',
-            timestamp=date,
-            transaction_type='DR'
-        )
-        # credit the savings Account
-        self.value += amount
-        self.save()
-
-        # record the transaction
-        SavingsTransaction.objects.create(
-            user=self.owner,
-            savings=self,
-            amount=amount,
-            description=f'Borrowed fund from {source}',
-            timestamp=date,
-            transaction_type='CR'
+    def borrow(self, source, amount, settlement_amount, date, terminal_date, description, host_country=None):
+        """Borrow money into this account."""
+        return BorrowedFund.take(
+            owner=self.owner, source=source, amount=amount, settlement_amount=settlement_amount,
+            date=date, terminal_date=terminal_date, host_country=host_country or self.host_country,
+            description=description, savings_account=self,
         )
 
     def fund_transfer(self, donor, amount:Money, date):
@@ -1378,11 +1351,16 @@ class Liability(models.Model):
 
 # Liability
 class BorrowedFund(models.Model):
+    """Money borrowed. `borrowed_amount` is the principal first received; `settlement_amount`
+    is what is still owed (principal plus interest and charges, less repayments). Once
+    nothing is owed the loan is settled (inactive)."""
+    DUE_SOON_DAYS = 30
+
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
     source = models.CharField(max_length=50)
     host_country = models.CharField(max_length=2, default='NG')
     borrowed_amount = MoneyField(max_digits=12, decimal_places=2) # principal
-    settlement_amount = MoneyField(max_digits=12, decimal_places=2) # principal + interest
+    settlement_amount = MoneyField(max_digits=12, decimal_places=2) # still owed
     date = models.DateTimeField()
     savings_account = models.ForeignKey(Saving, on_delete=models.CASCADE)
     description = models.CharField(max_length=250, blank=True)
@@ -1390,37 +1368,200 @@ class BorrowedFund(models.Model):
     is_active = models.BooleanField(default=True)
 
     def __str__(self):
-        return f'Borrow {self.source}: {self.borrowed_amount}'
-    
-    def to_usd(self):
-        exchange_rate_qs = ExchangeRate.objects.all()
-        value = self.borrowed_amount / exchange_rate_qs.get(target_currency=self.borrowed_amount_currency).rate
-        return Money(value.amount, 'USD')
-        
-    def repay(self, amount, description, timestamp, savings_account):
+        return self.source
 
-        BorrowedFundTransaction.objects.create(
-            user=self.owner,
-            borrowed_fund=self,
-            amount=amount,
-            description=description,
-            timestamp=timestamp,
-            transaction_type='CR'
-        ) 
-        self.settlement_amount -= amount
+    def to_usd(self):
+        """What is still owed, in USD."""
+        exchange_rate_qs = ExchangeRate.objects.all()
+        value = self.settlement_amount / exchange_rate_qs.get(target_currency=self.settlement_amount_currency).rate
+        return Money(value.amount, 'USD')
+
+    # --- taking the loan ---------------------------------------------------------
+
+    @classmethod
+    def take(cls, owner, source, amount: Money, settlement_amount: Money, date, terminal_date, host_country,
+             savings_account, description=''):
+        """Borrow `amount` into `savings_account`, to be settled with `settlement_amount`
+        (the difference is the interest agreed) by `terminal_date`."""
+        if amount.amount <= 0:
+            raise ValueError('Amount borrowed must be more than zero')
+        if settlement_amount.currency != amount.currency:
+            raise ValueError('The amount to repay must be in the same currency')
+        if settlement_amount < amount:
+            raise ValueError('The amount to repay cannot be less than the amount borrowed')
+        if terminal_date < date:
+            raise ValueError('The due date cannot be before the loan date')
+        check_account(savings_account, owner.pk, amount)
+
+        with db_transaction.atomic():
+            loan = cls.objects.create(owner=owner, source=source, host_country=host_country,
+                                      borrowed_amount=amount, settlement_amount=settlement_amount,
+                                      date=date, terminal_date=terminal_date, savings_account=savings_account,
+                                      description=description)
+            loan._record(BorrowedFundTransaction.BORROW, 'DR', amount, date, f'Borrowed from {source}',
+                         savings_account, 'CR', f'Borrowed from {source}')
+            interest = settlement_amount - amount
+            if interest.amount:
+                loan._record(BorrowedFundTransaction.CHARGE, 'DR', interest, date, 'Interest agreed at the start')
+        return loan
+
+    def _record(self, kind, entry_type, amount, timestamp, description,
+                savings_account=None, savings_type=None, savings_description=None, **extra):
+        """Write a ledger entry. DR adds to what is owed, CR takes from it. With a savings
+        account the cash moves there too: 'CR' pays it in, 'DR' takes it out."""
+        entry = BorrowedFundTransaction(user=self.owner, borrowed_fund=self, amount=amount,
+                                        description=description, timestamp=timestamp,
+                                        transaction_type=entry_type, kind=kind, **extra)
+        if savings_account is not None:
+            entry.savings_entry = SavingsTransaction.objects.create(
+                user=self.owner, savings=savings_account, amount=amount,
+                description=savings_description or f'{description} ({self.source})',
+                timestamp=timestamp, transaction_type=savings_type)
+            if savings_type == 'DR':
+                savings_account.value -= amount
+            else:
+                savings_account.value += amount
+            savings_account.save()
+        entry.save()
+        return entry
+
+    def _check(self, amount: Money, within_balance=False):
+        if not self.is_active:
+            raise ValueError(f'The loan from {self.source} is settled')
+        if amount.currency != self.settlement_amount.currency:
+            raise ValueError(f'Amount must be in {self.settlement_amount.currency}')
+        if amount.amount <= 0:
+            raise ValueError('Amount must be more than zero')
+        if within_balance and amount > self.settlement_amount:
+            raise ValueError(f'Only {self.settlement_amount} is owed')
+
+    def _settle_if_paid(self):
+        self.is_active = self.settlement_amount.amount > 0
         self.save()
 
-        SavingsTransaction.objects.create(
-            user=self.owner,
-            savings=savings_account,
-            amount=amount,
-            description=description,
-            timestamp=timestamp,
-            transaction_type='DR'
-        )
-        savings_account.value -= amount
-        savings_account.save()
-  
+    # --- changes -----------------------------------------------------------------
+
+    def repay(self, amount: Money, savings_account, timestamp, description=''):
+        """Pay some or all of what is owed from savings. Paying it all settles the loan."""
+        self._check(amount, within_balance=True)
+        check_account(savings_account, self.owner_id, amount, paying_out=True)
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self.settlement_amount -= amount
+            self._settle_if_paid()
+            return self._record(BorrowedFundTransaction.REPAY, 'CR', amount, timestamp,
+                                f'Repayment to {self.source}{note}', savings_account, 'DR')
+
+    def borrow_more(self, amount: Money, savings_account, timestamp, description=''):
+        """Borrow more on the same loan, into savings. Interest on it is a separate charge."""
+        self._check(amount)
+        check_account(savings_account, self.owner_id, amount)
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self.settlement_amount += amount
+            self.save()
+            return self._record(BorrowedFundTransaction.TOPUP, 'DR', amount, timestamp,
+                                f'Further borrowing from {self.source}{note}', savings_account, 'CR')
+
+    def add_charge(self, amount: Money, timestamp, reason):
+        """Interest, a penalty or a fee added to what is owed. No cash moves."""
+        self._check(amount)
+        with db_transaction.atomic():
+            self.settlement_amount += amount
+            self.save()
+            return self._record(BorrowedFundTransaction.CHARGE, 'DR', amount, timestamp, f'Charge: {reason}')
+
+    def forgive(self, amount: Money, timestamp, reason):
+        """The lender lets some or all of it go. No cash moves; forgiving it all settles the loan."""
+        self._check(amount, within_balance=True)
+        with db_transaction.atomic():
+            self.settlement_amount -= amount
+            self._settle_if_paid()
+            return self._record(BorrowedFundTransaction.FORGIVE, 'CR', amount, timestamp, f'Forgiven: {reason}')
+
+    # --- reading -----------------------------------------------------------------
+
+    def ledger(self):
+        """Entries oldest first, each with what was owed after it."""
+        rows, owed = [], Money(0, self.settlement_amount.currency)
+        for entry in self.borrowed_fund_transactions.select_related('reversed_by').order_by('timestamp', 'pk'):
+            owed += entry.signed_amount()
+            rows.append({'entry': entry, 'owed': owed})
+        return rows
+
+    def _live_entries(self):
+        """Entries still in effect: a reversed entry and its reversal cancel out."""
+        return self.borrowed_fund_transactions.filter(reverses__isnull=True, reversed_by__isnull=True)
+
+    def totals(self) -> dict:
+        """Borrowed (first and further), repaid, interest and charges, and forgiven."""
+        zero = Money(0, self.settlement_amount.currency)
+        keys = {BorrowedFundTransaction.BORROW: 'borrowed', BorrowedFundTransaction.TOPUP: 'borrowed',
+                BorrowedFundTransaction.REPAY: 'repaid', BorrowedFundTransaction.CHARGE: 'charges',
+                BorrowedFundTransaction.FORGIVE: 'forgiven'}
+        totals = dict.fromkeys(set(keys.values()), zero)
+        for entry in self._live_entries():
+            totals[keys[entry.kind]] += entry.amount
+        return totals
+
+    def repaid_pct(self):
+        """Share of everything owed so far that has been repaid or forgiven."""
+        totals = self.totals()
+        cleared = totals['repaid'] + totals['forgiven']
+        whole = cleared + self.settlement_amount
+        if not whole.amount:
+            return None
+        return int(cleared.amount / whole.amount * 100)
+
+    def days_to_due(self) -> int:
+        return (timezone.localtime(self.terminal_date).date() - timezone.localdate()).days
+
+    def is_overdue(self) -> bool:
+        return self.is_active and self.days_to_due() < 0
+
+    def is_due_soon(self) -> bool:
+        return self.is_active and 0 <= self.days_to_due() <= self.DUE_SOON_DAYS
+
+    def settled_on(self):
+        """When the last payment or write-off cleared it, for a settled loan."""
+        if self.is_active:
+            return None
+        last = self._live_entries().order_by('-timestamp', '-pk').first()
+        return last.timestamp if last else None
+
+    # --- undoing a mistake -------------------------------------------------------
+
+    def reversible_entry(self):
+        """The entry "Reverse" would undo: the latest still in effect, unless it is the
+        original borrowing. Works on a settled loan too, to undo the payment that settled it."""
+        latest = self._live_entries().order_by('-timestamp', '-pk').first()
+        return latest if latest and latest.kind in BorrowedFundTransaction.REVERSIBLE else None
+
+    def reverse_entry(self, entry, timestamp, reason):
+        """Undo `entry` with an equal and opposite one, putting back what is owed and the
+        savings account it used. Returns the reversal entry."""
+        if entry.borrowed_fund_id != self.pk or entry != self.reversible_entry():
+            raise ValueError('Only the latest entry can be reversed, and not the original borrowing')
+
+        savings_account = savings_type = None
+        if entry.kind in BorrowedFundTransaction.MOVES_CASH:
+            if entry.savings_entry_id is None:
+                raise ValueError('The savings entry this used is gone, so it cannot be reversed here')
+            savings_account = entry.savings_entry.savings
+            savings_type = 'CR' if entry.savings_entry.transaction_type == 'DR' else 'DR'
+            if savings_type == 'DR' and savings_account.value < entry.amount:
+                raise ValueError(f'Insufficient funds: {savings_account.holder} has {savings_account.value}')
+        if self.settlement_amount - entry.signed_amount() < Money(0, self.settlement_amount.currency):
+            raise ValueError('Reversing it would leave less than nothing owed')
+
+        with db_transaction.atomic():
+            self.settlement_amount -= entry.signed_amount()
+            self._settle_if_paid()
+            return self._record(entry.kind, 'CR' if entry.transaction_type == 'DR' else 'DR', entry.amount,
+                                timestamp, f'Reversal of "{entry.description}": {reason}',
+                                savings_account, savings_type, reverses=entry)
+
+
 # Fund pulled out from savings account
 class RewardFund(models.Model):
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -1603,12 +1744,40 @@ class SavingsTransaction(models.Model):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"
  
 class BorrowedFundTransaction(models.Model):
+    # What the entry was. DR adds to what is owed, CR takes from it.
+    BORROW, TOPUP, REPAY, CHARGE, FORGIVE = 'BORROW', 'TOPUP', 'REPAY', 'CHARGE', 'FORGIVE'
+    KIND_CHOICES = [
+        (BORROW, 'Borrowed'),
+        (TOPUP, 'Further borrowing'),
+        (REPAY, 'Repayment'),
+        (CHARGE, 'Interest / charge'),
+        (FORGIVE, 'Forgiven'),
+    ]
+    # Kinds that "Reverse" can undo, and those that moved cash through savings
+    REVERSIBLE = (TOPUP, REPAY, CHARGE, FORGIVE)
+    MOVES_CASH = (BORROW, TOPUP, REPAY)
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="user_borrowed_fund_transactions")
     borrowed_fund = models.ForeignKey(BorrowedFund, on_delete=models.CASCADE, related_name='borrowed_fund_transactions')
     amount = MoneyField(max_digits=12, decimal_places=2)
     description = models.TextField(blank=True)
     timestamp = models.DateTimeField(default=timezone.now)
     transaction_type = models.CharField(max_length=2) # DR or CR
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    # The savings entry on the other side, for entries that move cash
+    savings_entry = models.OneToOneField('SavingsTransaction', null=True, blank=True,
+                                         on_delete=models.SET_NULL, related_name='borrowed_fund_entry')
+    # Set on a reversal: the entry it undoes (each entry can be reversed once)
+    reverses = models.OneToOneField('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='reversed_by')
+
+    def signed_amount(self) -> Money:
+        """Effect on what is owed."""
+        return self.amount if self.transaction_type == 'DR' else -self.amount
+
+    @property
+    def is_reversal_pair(self):
+        return self.reverses_id is not None or hasattr(self, 'reversed_by')
 
     def __str__(self):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"

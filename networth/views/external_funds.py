@@ -8,9 +8,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 
 from djmoney.models.fields import Money
 
-from ..locations import LocationChoicesMixin
-from ..forms import BorrowedFundForm, RewardFundForm, InjectFundForm
-from ..models import Saving, RewardFund, InjectFund, BorrowedFund, FinancialData
+from ..forms import RewardFundForm, InjectFundForm
+from ..models import Saving, RewardFund, InjectFund, FinancialData
 from ..tools import exchange_rate
 
 
@@ -118,28 +117,3 @@ class InjectFundView(LoginRequiredMixin, FormView):
         return super().form_valid(form)
 
 
-class BorrowedFundView(LocationChoicesMixin, LoginRequiredMixin, FormView):
-    model = BorrowedFund
-    template_name = 'networth/borrow_form.html'
-    success_url = reverse_lazy('networth-external-fund-home')
-    form_class = BorrowedFundForm
-
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        return kwargs
-
-    def form_valid(self, form):
-        savings_account = form.cleaned_data['savings_account']
-        form.instance.savings_account = savings_account
-        form.instance.owner = savings_account.owner
-        savings_account.borrow(
-            form.cleaned_data['source'],
-            form.cleaned_data['borrowed_amount'],
-            form.cleaned_data['settlement_amount'],
-            form.cleaned_data['date'],
-            form.cleaned_data['terminal_date'],
-            form.cleaned_data['description'],
-        )
-        messages.success(self.request, 'Transaction is successful !!!')
-        return super().form_valid(form)

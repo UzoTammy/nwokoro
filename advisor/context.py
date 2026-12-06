@@ -95,7 +95,9 @@ def build_financial_context() -> str:
         if bf["is_active"]:
             lines.append(
                 f"  {bf['source']}: borrowed {bf['borrowed_amount']} {bf['currency']}, "
-                f"settlement {bf['settlement_amount']}, due {bf['terminal_date']}"
+                f"still owed {bf['settlement_amount']} (repaid {bf['repaid']}, interest/charges "
+                f"{bf['interest_and_charges']}), due {bf['terminal_date']}"
+                + (" (OVERDUE)" if bf["overdue"] else "")
             )
 
     lines += ["", "=== EXCHANGE RATES ==="]

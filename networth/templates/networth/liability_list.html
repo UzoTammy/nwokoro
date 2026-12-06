@@ -17,56 +17,116 @@
 </nav>
 
 <div class="container mt-5">
-    <div class="row mt-1">
+    <div class="row mt-1 align-items-center">
         <div class="col">
-            <h1 class="font-weight-lighter">Liability</h1>
+            <h1 class="font-weight-lighter">Liabilities</h1>
+        </div>
+        <div class="col-auto">
+            <a class="btn btn-outline-dark" href="{% url 'networth-liability-create' %}"><i class="fa fa-plus"></i> Record a loan</a>
         </div>
     </div>
-    <div class="row mb-3">
-        {% if liabilities %}
-        <div class="col-sm-8 font-weight-lighter">
-            <table class="table" data-toggle="table">
-                <thead>
-                    <tr class="text-right">
-                        <th class="text-left">Source</th>
-                        <th>Borrowed Value</th>
-                        <th>Settlement Value</th>
-                        <th>To USD</th>
-                    </tr>
 
-                </thead>
-                <tbody>
-                    {% for object in liabilities %}
-                    <tr class="text-right">
-                        <td class="text-left"><a href="{% url 'networth-liability-detail' object.pk %}">{{object.source}}</a></td>
-                        <td>{{object.borrowed_amount}}</td>
-                        <td>{{object.settlement_amount}}</td>
-                        <td>{{object.to_usd}}</td>
-                    </tr>
-                    {% endfor %}
-                    <tr>
-                        <td colspan="3">Total in USD</td>
-                        <td class="text-right">{{to_usd_total}}</td>
-                    </tr>
-                </tbody>
-            </table>
-            
+    {% if attention %}
+    <div class="alert alert-warning mt-2">
+        <strong>Repayment due</strong>
+        <ul class="mb-0">
+            {% for loan in attention %}
+            <li>
+                <a href="{% url 'networth-liability-detail' loan.pk %}">{{loan.source}}</a>:
+                {{loan.settlement_amount}} owed,
+                {% if loan.is_overdue %}<span class="text-danger">overdue since {{loan.terminal_date|date:"Y-m-d"}}</span>
+                {% else %}due {{loan.terminal_date|date:"Y-m-d"}}{% endif %}
+                · <a href="{% url 'networth-liability-repay' loan.pk %}">Repay</a>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <div class="row mb-3 mt-2">
+        {% if loans %}
+        <div class="col-lg-8 font-weight-lighter">
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Lender</th>
+                            <th class="text-center">Due</th>
+                            <th class="text-right">Borrowed</th>
+                            <th class="text-right">Owed</th>
+                            <th class="text-right">To USD</th>
+                            <th class="text-center">Repaid</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for loan in loans %}
+                        <tr>
+                            <td>
+                                <a href="{% url 'networth-liability-detail' loan.pk %}">{{loan.source}}</a>
+                                <small class="text-muted">{{loan.host_country}}</small>
+                            </td>
+                            <td class="text-center">
+                                {{loan.terminal_date|date:"Y-m-d"}}
+                                {% if loan.is_overdue %}<span class="badge badge-danger">Overdue</span>
+                                {% elif loan.is_due_soon %}<span class="badge badge-warning">Due soon</span>{% endif %}
+                            </td>
+                            <td class="text-right">{{loan.borrowed_amount}}</td>
+                            <td class="text-right">{{loan.settlement_amount}}</td>
+                            <td class="text-right">{{loan.to_usd}}</td>
+                            <td class="text-center">{% with pct=loan.repaid_pct %}{% if pct is not None %}{{pct}}%{% else %}—{% endif %}{% endwith %}</td>
+                        </tr>
+                        {% endfor %}
+                        <tr>
+                            <td colspan="4">Total owed in USD</td>
+                            <td class="text-right">{{to_usd_total}}</td>
+                            <td></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
 
-        <div class="col-sm-4 font-weight-lighter">
+        <div class="col-lg-4 font-weight-lighter">
             <ul class="list-group list-group-flush">
-                {% for object in liabilities_total %}
-                <li class="list-group-item"> {{object.currency}}
-                    <span class="float-right">{{object}}</span>
-                </li>
+                <li class="list-group-item list-group-item-primary text-center">Owed</li>
+                <li class="list-group-item">Loans <span class="float-right badge badge-info">{{loans|length}}</span></li>
+                {% for total in totals %}
+                <li class="list-group-item">{{total.currency}}<span class="float-right">{{total}}</span></li>
                 {% endfor %}
             </ul>
-
         </div>
         {% else %}
-        <p class="font-italic ml-2">No Liabilities available</p>
+        <p class="font-italic ml-3">Nothing owed.</p>
         {% endif %}
     </div>
+
+    {% if settled %}
+    <div class="row mb-3">
+        <div class="col-lg-8 font-weight-lighter">
+            <h4 class="font-weight-lighter">Settled</h4>
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Lender</th>
+                        <th class="text-center">Borrowed on</th>
+                        <th class="text-center">Settled</th>
+                        <th class="text-right">Borrowed</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for loan in settled %}
+                    <tr>
+                        <td><a href="{% url 'networth-liability-detail' loan.pk %}">{{loan.source}}</a></td>
+                        <td class="text-center">{{loan.date|date:"Y-m-d"}}</td>
+                        <td class="text-center">{{loan.settled_on|date:"Y-m-d"|default:"—"}}</td>
+                        <td class="text-right">{{loan.borrowed_amount}}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
 
 </div>
 

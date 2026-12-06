@@ -12,9 +12,10 @@ from .views import (
     FixedAssetListView, FixedAssetCreateView, FixedAssetDetailView, FixedAssetUpdateView,FixedAssetRentView,
     FixedAssetCollectRentView, FixedAssetStopRentView, FixedAssetRestoreRentView, FixedAssetUpdateRentView,
     FixedAssetRevalueView, FixedAssetImproveView, FixedAssetExpenseView, FixedAssetSellView, FixedAssetReverseView,
-    ExternalFundHome, RewardFundView, RewardFundListView, InjectFundView, BorrowedFundView, SavingsCounterTransferView, InstitutionReportView,
+    ExternalFundHome, RewardFundView, RewardFundListView, InjectFundView, SavingsCounterTransferView, InstitutionReportView,
                     PDFNetworthReport,
-     LiabilityListView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
+     LiabilityListView, LiabilityCreateView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,
+     LiabilityBorrowMoreView, LiabilityChargeView, LiabilityForgiveView, LiabilityReverseView,
      email_report_preview,
     InfoDeskListView, InfoNoteCreateView, InfoNoteUpdateView, InfoNoteResolveView, InfoNoteDeleteView,
     TutorialListView, TutorialDetailView, TutorialGrowthView, RiskScoreStudyView,
@@ -113,13 +114,22 @@ urlpatterns = [
          name='networth-fixed-asset-rent-update'),
 
      #liability
-    path('liability/list', LiabilityListView.as_view(), name='liability-list'), 
+    path('liability/list', LiabilityListView.as_view(), name='liability-list'),
+    path('liability/create/', LiabilityCreateView.as_view(), name='networth-liability-create'),
     path('liability/<int:pk>/detail/', LiabilityDetailView.as_view(),
          name='networth-liability-detail'),
     path('liability/<int:pk>/update/', LiabilityUpdateView.as_view(),
          name='networth-liability-update'),
-     path('liability/<int:pk>/repay/', LiabilityRepayView.as_view(),
+    path('liability/<int:pk>/repay/', LiabilityRepayView.as_view(),
          name='networth-liability-repay'),
+    path('liability/<int:pk>/borrow-more/', LiabilityBorrowMoreView.as_view(),
+         name='networth-liability-borrow-more'),
+    path('liability/<int:pk>/charge/', LiabilityChargeView.as_view(),
+         name='networth-liability-charge'),
+    path('liability/<int:pk>/forgive/', LiabilityForgiveView.as_view(),
+         name='networth-liability-forgive'),
+    path('liability/<int:pk>/reverse/<int:entry_pk>/', LiabilityReverseView.as_view(),
+         name='networth-liability-reverse'),
 
 
     path('external-fund/home/', ExternalFundHome.as_view(),
@@ -134,7 +144,8 @@ urlpatterns = [
     path('<int:pk>/inject-fund/', InjectFundView.as_view(),
          name='networth-inject-fund'),
 
-    path('<int:pk>/borrow-fund/', BorrowedFundView.as_view(),
+    # from External Funds: `pk` is the savings account the loan is paid into
+    path('<int:pk>/borrow-fund/', LiabilityCreateView.as_view(),
          name='networth-borrow-fund'),
 
     path('saving/counter-transfer/', SavingsCounterTransferView.as_view(),

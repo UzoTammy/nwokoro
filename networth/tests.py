@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Rent, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Rent, Saving,
                      SavingsTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -1316,3 +1316,161 @@ class FixedAssetSaleTest(FixedAssetTestBase):
     def make_asset_named(self, name):
         return FixedAsset.acquire(owner=self.owner, name=name, value=Money(500, 'CAD'),
                                   date=datetime.date(2026, 1, 1), host_country='CA')
+
+
+class LiabilityTestBase(TestCase):
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def at(self, month, day):
+        return timezone.make_aware(datetime.datetime(2026, month, day, 9, 0))
+
+    def make_loan(self, amount=1000, settle=1100, due=None):
+        return BorrowedFund.take(owner=self.owner, source='Lender', amount=Money(amount, 'CAD'),
+                                 settlement_amount=Money(settle, 'CAD'), date=self.at(1, 10),
+                                 terminal_date=due or self.at(12, 31), host_country='CA',
+                                 savings_account=self.saving)
+
+    def url(self, name, loan, *args):
+        return reverse(f'networth-liability-{name}', args=[loan.pk, *args])
+
+    def refresh(self, *objects):
+        for obj in objects:
+            obj.refresh_from_db()
+
+
+class LiabilityCreateTest(LiabilityTestBase):
+
+    def post(self, url=None, **data):
+        payload = {'source': 'Bank', 'borrowed_amount_0': '1000', 'borrowed_amount_1': 'CAD',
+                   'settlement_amount_0': '1100', 'settlement_amount_1': 'CAD', 'date': '2026-01-10T09:00',
+                   'terminal_date': '2026-12-31T09:00', 'savings_account': self.saving.pk, 'host_country': 'CA',
+                   'description': 'Car'}
+        payload.update(data)
+        return self.client.post(url or reverse('networth-liability-create'), payload)
+
+    def test_borrowing_pays_savings_and_records_interest(self):
+        response = self.post()
+        loan = BorrowedFund.objects.get()
+        self.assertRedirects(response, self.url('detail', loan))
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(6000, 'CAD'))
+        self.assertEqual((loan.settlement_amount, loan.host_country), (Money(1100, 'CAD'), 'CA'))
+        self.assertEqual([e.kind for e in loan.borrowed_fund_transactions.order_by('pk')],
+                         [BorrowedFundTransaction.BORROW, BorrowedFundTransaction.CHARGE])
+        self.assertEqual(loan.ledger()[-1]['owed'], Money(1100, 'CAD'))
+        self.assertEqual(loan.totals()['charges'], Money(100, 'CAD'))
+
+    def test_from_external_funds_presets_the_account(self):
+        url = reverse('networth-borrow-fund', args=[self.saving.pk])
+        self.assertEqual(self.client.get(url).context['form'].initial['savings_account'], self.saving.pk)
+        self.assertRedirects(self.post(url), self.url('detail', BorrowedFund.objects.get()))
+
+    def test_refuses_bad_input_and_other_users_accounts(self):
+        self.assertIn('settlement_amount', self.post(settlement_amount_0='900').context['form'].errors)
+        self.assertIn('savings_account', self.post(borrowed_amount_1='NGN', settlement_amount_1='NGN').context['form'].errors)
+        self.assertIn('terminal_date', self.post(terminal_date='2025-01-01T09:00').context['form'].errors)
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other', host_country='CA',
+                                      value=Money(10, 'CAD'))
+        self.assertIn('savings_account', self.post(savings_account=other.pk).context['form'].errors)
+        self.assertEqual(self.client.get(reverse('networth-borrow-fund', args=[other.pk])).status_code, 404)
+        self.assertFalse(BorrowedFund.objects.exists())
+
+
+class LiabilityOwnershipTest(LiabilityTestBase):
+
+    def test_other_users_get_404(self):
+        loan = self.make_loan()
+        self.client.force_login(make_user('other@example.com'))
+        for name in ('detail', 'update', 'repay', 'borrow-more', 'charge', 'forgive'):
+            self.assertEqual(self.client.get(self.url(name, loan)).status_code, 404, name)
+
+
+class LiabilityRepayTest(LiabilityTestBase):
+
+    def repay(self, loan, amount):
+        return self.client.post(self.url('repay', loan), {'amount': amount, 'savings_account': self.saving.pk,
+                                                          'timestamp': '2026-03-01T09:00'})
+
+    def test_partial_then_full_repayment_settles(self):
+        loan = self.make_loan()
+        self.assertRedirects(self.repay(loan, '600'), self.url('detail', loan))
+        self.refresh(loan, self.saving)
+        self.assertEqual((loan.settlement_amount, self.saving.value, loan.is_active),
+                         (Money(500, 'CAD'), Money(5400, 'CAD'), True))
+        self.assertEqual(loan.repaid_pct(), 54)
+        self.assertIn('Only', ' '.join(self.repay(loan, '501').context['form'].errors['amount']))
+
+        before = networth_by_currency('CAD', self.owner)
+        self.repay(loan, '500')
+        self.refresh(loan, self.saving)
+        self.assertFalse(loan.is_active)
+        self.assertEqual(networth_by_currency('CAD', self.owner), before)
+        self.assertNotIn(loan, get_assets_liabilities(owner=self.owner)['liabilities'])
+        self.assertIsNotNone(loan.settled_on())
+        self.assertContains(self.client.get(reverse('liability-list')), 'Settled')
+        self.assertRedirects(self.client.get(self.url('repay', loan)), self.url('detail', loan))
+
+        # Undoing the payment that settled it reopens the loan
+        entry = loan.reversible_entry()
+        self.client.post(self.url('reverse', loan, entry.pk), {'timestamp': '2026-03-02T09:00', 'reason': 'Bounced'})
+        self.refresh(loan, self.saving)
+        self.assertTrue(loan.is_active)
+        self.assertEqual((loan.settlement_amount, self.saving.value), (Money(500, 'CAD'), Money(5400, 'CAD')))
+
+    def test_repayment_needs_funds_and_own_account(self):
+        loan = self.make_loan(amount=1000, settle=9000)
+        self.assertIn('Insufficient', ' '.join(self.repay(loan, '8000').context['form'].errors['amount']))
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other', host_country='CA',
+                                      value=Money(99999, 'CAD'))
+        response = self.client.post(self.url('repay', loan), {'amount': '10', 'savings_account': other.pk,
+                                                              'timestamp': '2026-03-01T09:00'})
+        self.assertIn('savings_account', response.context['form'].errors)
+
+
+class LiabilityChangesTest(LiabilityTestBase):
+
+    def test_borrow_more_charge_and_forgive(self):
+        loan = self.make_loan()
+        self.client.post(self.url('borrow-more', loan), {'amount': '500', 'savings_account': self.saving.pk,
+                                                          'timestamp': '2026-02-01T09:00'})
+        self.client.post(self.url('charge', loan), {'amount': '50', 'timestamp': '2026-03-01T09:00', 'reason': 'Late fee'})
+        self.refresh(loan, self.saving)
+        self.assertEqual((loan.settlement_amount, self.saving.value), (Money(1650, 'CAD'), Money(6500, 'CAD')))
+        self.client.post(self.url('forgive', loan), {'amount': '1650', 'timestamp': '2026-04-01T09:00', 'reason': 'Gift'})
+        self.refresh(loan, self.saving)
+        self.assertFalse(loan.is_active)
+        self.assertEqual(self.saving.value, Money(6500, 'CAD'))
+        self.assertEqual(loan.totals(), {'borrowed': Money(1500, 'CAD'), 'charges': Money(150, 'CAD'),
+                                         'repaid': Money(0, 'CAD'), 'forgiven': Money(1650, 'CAD')})
+        self.assertEqual(loan.ledger()[-1]['owed'], Money(0, 'CAD'))
+
+    def test_reverse_borrow_more_takes_cash_back(self):
+        loan = self.make_loan()
+        entry = loan.borrow_more(Money(500, 'CAD'), self.saving, self.at(2, 1))
+        loan.reverse_entry(entry, self.at(2, 2), 'Duplicate')
+        self.refresh(loan, self.saving)
+        self.assertEqual((loan.settlement_amount, self.saving.value), (Money(1100, 'CAD'), Money(6000, 'CAD')))
+
+    def test_original_borrowing_is_not_reversible(self):
+        loan = self.make_loan(settle=1000)
+        self.assertIsNone(loan.reversible_entry())
+        entry = loan.borrowed_fund_transactions.get()
+        self.assertRedirects(self.client.get(self.url('reverse', loan, entry.pk)), self.url('detail', loan))
+
+    def test_overdue_shows_on_list_and_edit_keeps_amounts(self):
+        loan = self.make_loan(due=timezone.now() - datetime.timedelta(days=2))
+        self.assertTrue(loan.is_overdue())
+        self.assertContains(self.client.get(reverse('liability-list')), 'Repayment due')
+        response = self.client.post(self.url('update', loan), {'source': 'New Lender', 'terminal_date': '2027-06-30T09:00',
+                                                               'host_country': 'CA', 'description': ''})
+        self.assertRedirects(response, self.url('detail', loan))
+        self.refresh(loan)
+        self.assertEqual((loan.source, loan.settlement_amount, loan.is_overdue()),
+                         ('New Lender', Money(1100, 'CAD'), False))
+        self.assertEqual(loan.to_usd(), Money(Decimal('1100') / Decimal('1.4'), 'USD'))

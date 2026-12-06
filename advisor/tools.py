@@ -215,20 +215,24 @@ def get_liabilities() -> list[dict]:
 def get_borrowed_funds() -> list[dict]:
     """Return all borrowed funds (short-term liabilities)."""
     from networth.models import BorrowedFund
-    return [
-        {
+    results = []
+    for bf in BorrowedFund.objects.select_related("owner").all():
+        totals = bf.totals()
+        results.append({
             "owner": bf.owner.email,
             "source": bf.source,
             "borrowed_amount": str(bf.borrowed_amount.amount),
-            "settlement_amount": str(bf.settlement_amount.amount),
+            "settlement_amount": str(bf.settlement_amount.amount),   # still owed
             "currency": bf.borrowed_amount_currency,
             "date": bf.date.isoformat() if bf.date else None,
             "terminal_date": bf.terminal_date.isoformat() if bf.terminal_date else None,
             "is_active": bf.is_active,
+            "overdue": bf.is_overdue(),
+            "repaid": str(totals["repaid"].amount),
+            "interest_and_charges": str(totals["charges"].amount),
             "description": bf.description,
-        }
-        for bf in BorrowedFund.objects.select_related("owner").all()
-    ]
+        })
+    return results
 
 
 def get_stocks() -> list[dict]:

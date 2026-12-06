@@ -227,7 +227,7 @@ def get_assets_liabilities(owner):
     savings = Saving.objects.filter(owner=owner)
     business = Business.objects.filter(owner=owner).filter(is_active=True)
     fixed_asset = FixedAsset.objects.filter(owner=owner).filter(is_active=True)
-    liabilities = BorrowedFund.objects.filter(owner=owner)
+    liabilities = BorrowedFund.objects.filter(owner=owner).filter(is_active=True)
     return {'investments': investments, 'stocks': stocks, 'savings': savings, 'business': business,
             'fixed_asset': fixed_asset, 'liabilities': liabilities}
 
