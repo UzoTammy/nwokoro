@@ -652,6 +652,43 @@ class Business(models.Model):
             savings_account.value += amount
             savings_account.save()
 
+    def unit_cost_for(self, value: Money) -> Money:
+        """Unit cost that makes the capital exactly `value` with the current shares. The
+        unit cost is stored to the cent, so not every value can be reached."""
+        if value.currency != self.unit_cost.currency:
+            raise ValueError(f'Value must be in {self.unit_cost.currency}')
+        unit_cost = (value.amount / self.shares).quantize(Decimal('0.01'))
+        if unit_cost * self.shares != value.amount:
+            raise ValueError(f'With {self.shares} shares the value must be a multiple of '
+                             f'{Money(self.shares * Decimal("0.01"), value.currency)}')
+        return Money(unit_cost, value.currency)
+
+    def revalue(self, new_capital: Money, timestamp, reason):
+        """Record a gain or loss in value with no cash moving: the unit cost changes,
+        the shares stay the same."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been liquidated')
+        if new_capital.amount <= 0:
+            raise ValueError('A business worth nothing should be liquidated')
+        unit_cost = self.unit_cost_for(new_capital)
+        change = new_capital - self.capital()
+        if not change.amount:
+            raise ValueError('The value is unchanged')
+
+        with db_transaction.atomic():
+            self.unit_cost = unit_cost
+            self.save()
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=abs(change),
+                description=f'Revaluation: {reason}',
+                timestamp=timestamp,
+                transaction_type='CR' if change.amount > 0 else 'DR',
+                kind=BusinessTransaction.REVALUE,
+            )
+        return change
+
     def ledger(self):
         """The business's entries, oldest first, each with its effect on capital and the
         capital after it. Liquidation takes capital to zero (its amount is the payout,

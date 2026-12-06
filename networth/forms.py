@@ -1,5 +1,5 @@
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from django import forms
 from django.forms import ValidationError
 from django.utils import timezone
@@ -518,6 +518,44 @@ class BusinessWithdrawForm(forms.Form):
         if error:
             raise ValidationError(error)
         return amount
+
+
+class BusinessRevalueForm(forms.Form):
+    new_value = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(),
+                                   label='New value')
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+    reason = forms.CharField(max_length=200, help_text='E.g. stock write-off, independent valuation.')
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        step = Money(self.business.shares * Decimal('0.01'), self.business.unit_cost.currency)
+        self.fields['new_value'].help_text = (
+            f'Total value of the business, now {self.business.capital()}. With {self.business.shares} '
+            f'shares it moves in steps of {step}.')
+
+    def clean_new_value(self):
+        business = self.business
+        value = Money(self.cleaned_data['new_value'], business.unit_cost.currency)
+        if value.amount <= 0:
+            raise ValidationError('A business worth nothing should be liquidated instead.')
+        if value == business.capital():
+            raise ValidationError(f'That is the current value ({value}).')
+        try:
+            business.unit_cost_for(value)
+        except ValueError:
+            step = business.shares * Decimal('0.01')
+            lower = (value.amount / business.shares).quantize(Decimal('0.01'), rounding=ROUND_DOWN) * business.shares
+            options = [Money(v, value.currency) for v in (lower, lower + step) if v > 0]
+            raise ValidationError(
+                f'The unit cost is kept to the cent, so with {business.shares} shares the value moves in steps of '
+                f"{Money(step, value.currency)}. Try {' or '.join(str(o) for o in options)}.")
+        return value
 
 
 class ReCapitalizeForm(forms.Form):

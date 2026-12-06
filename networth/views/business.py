@@ -6,7 +6,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from ..locations import LocationChoicesMixin
 from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
-                     ReCapitalizeForm)
+                     BusinessRevalueForm, ReCapitalizeForm)
 from djmoney.money import Money
 
 from ..models import Saving, Business, FinancialData
@@ -181,6 +181,30 @@ class BusinessWithdrawView(LoginRequiredMixin, OpenBusinessMixin, FormView):
         business.withdraw(data['amount'], data['savings_account'], data['timestamp'], data['description'])
         messages.success(self.request, f"{data['amount']} withdrawn from {business.name} into "
                                        f"{data['savings_account']}. Capital is now {business.capital()}.")
+        return super().form_valid(form)
+
+
+class BusinessRevalueView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    """Record a gain or loss in a business's value without moving any cash."""
+    template_name = 'networth/business_form.html'
+    form_class = BusinessRevalueForm
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Revalue Business'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        data = form.cleaned_data
+        change = business.revalue(data['new_value'], data['timestamp'], data['reason'])
+        direction = 'up' if change.amount > 0 else 'down'
+        messages.success(self.request, f'{business.name} revalued {direction} by {abs(change)} '
+                                       f'to {business.capital()}.')
         return super().form_valid(form)
 
 

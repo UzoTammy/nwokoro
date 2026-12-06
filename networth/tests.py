@@ -593,3 +593,70 @@ class BusinessHistoryTest(TestCase):
         self.assertContains(response, 'Closed')
         self.assertContains(response, reverse('networth-business-detail', args=[self.business.pk]))
         self.assertContains(response, '2025-12-31')
+
+
+class BusinessRevalueTest(TestCase):
+    """Recording a gain or loss in value without moving cash (#34)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=12,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.url = reverse('networth-business-revalue', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def revalue(self, value, reason='Stock write-off'):
+        return self.client.post(self.url, {'new_value': value, 'timestamp': '2026-12-01T09:00', 'reason': reason})
+
+    def value_errors(self, response):
+        self.assertEqual(response.status_code, 200)
+        return ' '.join(response.context['form'].errors.get('new_value', []))
+
+    def test_write_down_changes_unit_cost_and_networth_but_not_savings(self):
+        before = networth_by_currency('CAD', self.owner)
+        response = self.revalue('900')
+        self.assertRedirects(response, reverse('networth-business-detail', args=[self.business.pk]))
+
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+        self.assertEqual((self.business.shares, self.business.unit_cost), (12, Money(75, 'CAD')))
+        self.assertEqual(self.saving.value, Money(5000, 'CAD'))
+        self.assertEqual(networth_by_currency('CAD', self.owner), before - 300)
+
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type, entry.amount),
+                         (BusinessTransaction.REVALUE, 'DR', Money(300, 'CAD')))
+        self.assertIn('Stock write-off', entry.description)
+        self.assertEqual(SavingsTransaction.objects.count(), 0)
+
+    def test_write_up_is_a_credit(self):
+        self.revalue('1500')
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.unit_cost, Money(125, 'CAD'))
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.transaction_type, entry.amount), ('CR', Money(300, 'CAD')))
+        self.assertEqual(self.business.ledger()[-1]['change'], Money(300, 'CAD'))
+
+    def test_value_not_reachable_to_the_cent_suggests_nearest(self):
+        errors = self.value_errors(self.revalue('1000'))      # 1000 / 12 shares isn't a whole cent
+        self.assertIn('CA$0.12', errors)                      # step: 12 shares x 0.01
+        self.assertIn('CA$999.96', errors)
+        self.assertIn('CA$1,000.08', errors)
+
+    def test_zero_same_value_and_missing_reason_are_rejected(self):
+        self.assertIn('liquidated', self.value_errors(self.revalue('0')))
+        self.assertIn('current value', self.value_errors(self.revalue('1200')))
+        response = self.revalue('900', reason='')
+        self.assertIn('reason', response.context['form'].errors)
+        self.assertEqual(self.business.business_transactions.count(), 0)
+
+    def test_closed_business_cannot_be_revalued(self):
+        self.business.is_active = False
+        self.business.save()
+        detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.assertRedirects(self.revalue('900'), detail)
+        with self.assertRaises(ValueError):
+            self.business.revalue(Money(900, 'CAD'), timezone.now(), 'x')
