@@ -76,7 +76,12 @@ def build_financial_context() -> str:
     lines += ["", "=== FIXED ASSETS ==="]
     for fa in get_fixed_assets():
         if fa["is_active"]:
-            lines.append(f"  {fa['name']}: {fa['value']} {fa['currency']} [{fa['host_country']}]")
+            line = f"  {fa['name']}: {fa['value']} {fa['currency']} [{fa['host_country']}] (cost {fa['cost']})"
+            if fa.get("rent"):
+                line += (f" let at {fa['rent']} {fa['currency']} every {fa['rent_every']}, next due "
+                         f"{fa['rent_next_due']}{' (OVERDUE)' if fa['rent_overdue'] else ''}; "
+                         f"net rental income this year {fa['net_rental_income_this_year']}")
+            lines.append(line)
 
     lines += ["", "=== LIABILITIES ==="]
     for lb in get_liabilities():

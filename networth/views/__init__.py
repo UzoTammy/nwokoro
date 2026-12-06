@@ -22,6 +22,7 @@ from .fixed_assets import (
     FixedAssetListView, FixedAssetCreateView, FixedAssetDetailView,
     FixedAssetUpdateView, FixedAssetRentView, FixedAssetCollectRentView,
     FixedAssetStopRentView, FixedAssetRestoreRentView, FixedAssetUpdateRentView,
+    FixedAssetRevalueView, FixedAssetImproveView, FixedAssetExpenseView, FixedAssetSellView, FixedAssetReverseView,
 )
 from .liabilities import (
     LiabilityListView, LiabilityDetailView, LiabilityUpdateView, LiabilityRepayView,

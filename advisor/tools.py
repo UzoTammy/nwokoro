@@ -285,9 +285,12 @@ def get_businesses() -> list[dict]:
 
 def get_fixed_assets() -> list[dict]:
     """Return all fixed assets (property, equipment, etc.)."""
+    from django.utils import timezone
     from networth.models import FixedAsset
-    return [
-        {
+    year = timezone.localdate().year
+    results = []
+    for fa in FixedAsset.objects.select_related("owner", "rent").all():
+        row = {
             "owner": fa.owner.email,
             "name": fa.name,
             "value": str(fa.value.amount),
@@ -297,9 +300,20 @@ def get_fixed_assets() -> list[dict]:
             "growth_rate": fa.growth_rate,
             "is_active": fa.is_active,
             "description": fa.description,
+            "cost": str(fa.cost().amount),
         }
-        for fa in FixedAsset.objects.select_related("owner").all()
-    ]
+        rent = fa.rent
+        if fa.is_active and rent is not None and rent.is_active:
+            income = fa.income(year)
+            row.update({
+                "rent": str(rent.amount),
+                "rent_every": rent.term(),
+                "rent_next_due": rent.due_date().isoformat(),
+                "rent_overdue": rent.is_overdue(),
+                "net_rental_income_this_year": str(income["net"].amount),
+            })
+        results.append(row)
+    return results
 
 
 def get_net_worth_summary() -> dict:

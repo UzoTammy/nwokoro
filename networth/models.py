@@ -1,3 +1,4 @@
+import calendar
 from babel.numbers import format_percent
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -146,35 +147,12 @@ class Saving(models.Model):
             )
         return business
 
-    def create_fixed_asset(self, name, value, date):
-        
-        fixed_asset = FixedAsset.objects.create(
-            owner = self.owner,
-            name = name,
-            value = value,
-            date = date,
-            host_country = self.host_country,
-        )
-
-        FixedAssetTransaction.objects.create(
-            user = self.owner,
-            fixed_asset = fixed_asset,
-            amount = fixed_asset.value,
-            description = f'Funds from {self.holder}',
-            timestamp = date,
-            transaction_type = 'CR'
-        )
-
-        self.value -= fixed_asset.value
-        self.save()
-
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = fixed_asset.value,
-            description = f'Funds to buy {fixed_asset.name}',
-            timestamp = date,
-            transaction_type = 'DR'
+    def create_fixed_asset(self, name, value, date, host_country=None, description='', growth_rate=0):
+        """Buy a fixed asset with money from this account."""
+        return FixedAsset.acquire(
+            owner=self.owner, name=name, value=value, date=date,
+            host_country=host_country or self.host_country,
+            description=description, growth_rate=growth_rate, savings_account=self,
         )
 
     def borrow(self, source, amount, settlement_amount, date, terminal_date, description):
@@ -1039,92 +1017,347 @@ class Business(models.Model):
 
         return new_business
 
-# Object needed for Fixed Asset     
+def shift_months(day, months):
+    """`day` moved by whole months, kept inside a shorter month (31 Jan + 1 month is 28/29 Feb)."""
+    index = day.month - 1 + months
+    year, month = day.year + index // 12, index % 12 + 1
+    return day.replace(year=year, month=month, day=min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def start_of_day(day):
+    """Midnight local time on `day`, for ledger entries dated by a date alone."""
+    return timezone.make_aware(datetime.combine(day, time()))
+
+
+# A fixed asset's tenancy
 class Rent(models.Model):
+    """The tenancy of a fixed asset: `amount` (in the asset's currency) every `duration`
+    months or years, from `date`. `paid_until` is the end of the last period paid for,
+    which is when the next rent falls due."""
+    MONTH, YEAR = 'M', 'Y'
+    PERIOD_CHOICES = [(MONTH, 'Months'), (YEAR, 'Years')]
+    DUE_SOON_DAYS = 30
+
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     date = models.DateField()
     duration = models.IntegerField(default=1)
-    period = models.CharField(max_length=5)
+    period = models.CharField(max_length=5, choices=PERIOD_CHOICES)
     is_active = models.BooleanField(default=True)
+    paid_until = models.DateField(null=True, blank=True)
 
-    def due_date(self):
-        if self.period == 'M':
-            
-            if self.date.month + self.duration > 12:
-                yr, mn = divmod(self.date.month+self.duration, 12)
-                year, month = self.date.year+yr, mn
-            else:
-                year, month = self.date.year, self.date.month + self.duration
-        else:
-            year, month = self.date.year+self.duration, self.date.month
+    def months(self) -> int:
+        return self.duration * (12 if self.period == self.YEAR else 1)
 
-        return date(year, month, self.date.day)
+    def term(self) -> str:
+        """E.g. "1 year", "6 months"."""
+        unit = 'year' if self.period == self.YEAR else 'month'
+        return f'{self.duration} {unit}{"" if self.duration == 1 else "s"}'
+
+    def due_date(self) -> date:
+        return self.paid_until or shift_months(self.date, self.months())
+
+    def days_to_due(self) -> int:
+        return (self.due_date() - timezone.localdate()).days
+
+    def is_overdue(self) -> bool:
+        return self.is_active and self.days_to_due() < 0
+
+    def is_due_soon(self) -> bool:
+        return self.is_active and 0 <= self.days_to_due() <= self.DUE_SOON_DAYS
+
+    def annual_amount(self) -> Decimal:
+        return (self.amount * 12 / self.months()).quantize(Decimal('0.01'))
+
+
+def check_account(savings_account, owner_id, amount: Money, paying_out=False):
+    """Cash for a fixed asset moves through one of the owner's savings accounts in the
+    same currency; one paying out must have the funds."""
+    if savings_account.owner_id != owner_id or savings_account.value.currency != amount.currency:
+        raise ValueError(f'Use one of your own {amount.currency} savings accounts')
+    if paying_out and savings_account.value < amount:
+        raise ValueError(f'Insufficient funds: {savings_account.holder} has {savings_account.value}')
 
 
 class FixedAsset(models.Model):
+    """Property, land, vehicles, equipment. `value` is what it is worth now: the price
+    paid, plus improvements, moved by revaluations. Once sold the asset is inactive and
+    `value` stays at its value on the day it was sold."""
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
     name = models.CharField(max_length=30)
     date = models.DateField(default=timezone.now)
     value = MoneyField(max_digits=12, decimal_places=2)
     host_country = models.CharField(max_length=2)
-    description = models.CharField(max_length=250, default='')
+    description = models.CharField(max_length=250, default='', blank=True)
     rent = models.ForeignKey(Rent, on_delete=models.CASCADE, default=None, blank=True, null=True)
     is_active = models.BooleanField(default=True)
     growth_rate = models.FloatField(default=0)  # annual appreciation % for forecasting
 
     def __str__(self):
         return self.name
-    
+
     class Meta:
         verbose_name = 'FixedAsset'
-    
+
     def update_holders(self):
         # get all holders in savings
         holders = FixedAsset.objects.filter(owner=self.owner).values_list('name', flat=True).distinct()
         self.owner.preference.fixed_asset_holders = list(holders)
         self.owner.preference.save()
 
-    def create_rent(self, **form_data):
-        rent = Rent.objects.create(**form_data)
-        self.rent = rent
-        self.save()
-
-    def collect_rent(self, savings_account):
-        # rent will move money to saving account
-        if self.rent is None:
-            raise Exception("Rent is inactive or doesn't exist for this property")
-        
-        SavingsTransaction.objects.create(
-            user=self.owner,
-            savings=savings_account,
-            amount=self.rent.amount,
-            description=f"Rent collected for {self.rent.due_date().strftime('%b %Y')}",
-            timestamp=timezone.now()
-        )
-        savings_account.value.amount += self.rent.amount
-        savings_account.save()
-
-        self.rent.date = self.rent.due_date()
-        self.rent.save()
-        
-    def stop_rent(self):
-        if self.rent is None:
-            raise Exception("Rent do not exist")
-        self.rent.is_active = False
-        self.rent.save()
-
-    def restore_rent(self):
-        if self.rent is None:
-            raise Exception("Rent do not exist")
-        self.rent.is_active = True
-        self.rent.save()
-    
-        # self.rent = None
-
     def to_usd(self):
         exchange_rate_qs = ExchangeRate.objects.all()
         value = self.value / exchange_rate_qs.get(target_currency=self.value_currency).rate
         return Money(value.amount, 'USD')
+
+    # --- putting it on the books -------------------------------------------------
+
+    @classmethod
+    def acquire(cls, owner, name, value: Money, date, host_country, description='', growth_rate=0,
+                savings_account=None):
+        """Put a fixed asset on the books. Bought with `savings_account`, the price comes
+        out of it; without one it is an asset already owned, and only its value is recorded."""
+        if value.amount <= 0:
+            raise ValueError('Value must be more than zero')
+        if savings_account is not None:
+            check_account(savings_account, owner.pk, value, paying_out=True)
+
+        with db_transaction.atomic():
+            asset = cls.objects.create(owner=owner, name=name, value=value, date=date,
+                                       host_country=host_country, description=description,
+                                       growth_rate=growth_rate)
+            if savings_account is not None:
+                asset._record(FixedAssetTransaction.PURCHASE, 'CR', value, start_of_day(date),
+                              f'Bought with funds from {savings_account.holder}',
+                              savings_account, 'DR', f'Purchase of {name}')
+            else:
+                asset._record(FixedAssetTransaction.PURCHASE, 'CR', value, start_of_day(date),
+                              'Recorded as already owned')
+        return asset
+
+    def _record(self, kind, entry_type, amount, timestamp, description,
+                savings_account=None, savings_type=None, savings_description=None, **extra):
+        """Write a ledger entry. With a savings account the cash moves there too: 'DR'
+        takes it out of the account, 'CR' pays it in."""
+        entry = FixedAssetTransaction(user=self.owner, fixed_asset=self, amount=amount,
+                                      description=description, timestamp=timestamp,
+                                      transaction_type=entry_type, kind=kind, **extra)
+        if savings_account is not None:
+            entry.savings_entry = SavingsTransaction.objects.create(
+                user=self.owner, savings=savings_account, amount=amount,
+                description=savings_description or f'{description} ({self.name})',
+                timestamp=timestamp, transaction_type=savings_type)
+            if savings_type == 'DR':
+                savings_account.value -= amount
+            else:
+                savings_account.value += amount
+            savings_account.save()
+        entry.save()
+        return entry
+
+    def _check_open(self, amount: Money = None, allow_zero=False):
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been sold')
+        if amount is not None:
+            if amount.currency != self.value.currency:
+                raise ValueError(f'Amount must be in {self.value.currency}')
+            if amount.amount < 0 or (amount.amount == 0 and not allow_zero):
+                raise ValueError('Amount must be more than zero')
+
+    # --- value -------------------------------------------------------------------
+
+    def improve(self, amount: Money, savings_account, timestamp, description=''):
+        """Spend on the asset in a way that adds to its value (an extension, a new roof):
+        the money comes out of savings and the value goes up by the same amount."""
+        self._check_open(amount)
+        check_account(savings_account, self.owner_id, amount, paying_out=True)
+        note = f': {description}' if description else ''
+        with db_transaction.atomic():
+            self.value += amount
+            self.save()
+            return self._record(FixedAssetTransaction.IMPROVE, 'CR', amount, timestamp,
+                                f'Improvement{note}', savings_account, 'DR')
+
+    def revalue(self, new_value: Money, timestamp, reason):
+        """Record a new valuation with no cash moving. Returns the change in value."""
+        self._check_open(new_value)
+        change = new_value - self.value
+        if not change.amount:
+            raise ValueError('The value is unchanged')
+        with db_transaction.atomic():
+            self.value = new_value
+            self.save()
+            self._record(FixedAssetTransaction.REVALUE, 'CR' if change.amount > 0 else 'DR',
+                         abs(change), timestamp, f'Revaluation: {reason}')
+        return change
+
+    def sell(self, price: Money, savings_account, timestamp, description=''):
+        """Sell or dispose of the asset. The price goes into savings (a disposal for nothing
+        needs no account) and the asset comes off the books, ending any tenancy. Its value
+        stays as it was, so the gain or loss is price - value. Returns the gain."""
+        self._check_open(price, allow_zero=True)
+        if price.amount:
+            if savings_account is None:
+                raise ValueError('Choose the savings account the money went into')
+            check_account(savings_account, self.owner_id, price)
+        else:
+            savings_account = None
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self._record(FixedAssetTransaction.SALE, 'DR', price, timestamp, f'Sale of {self.name}{note}',
+                         savings_account, 'CR')
+            if self.rent is not None and self.rent.is_active:
+                self.rent.is_active = False
+                self.rent.save()
+            self.is_active = False
+            self.save()
+        return price - self.value
+
+    # --- income ------------------------------------------------------------------
+
+    def add_expense(self, amount: Money, savings_account, timestamp, description):
+        """A running cost (repairs, tax, insurance, agent's fee): paid from savings, the
+        value is unchanged and it comes off the asset's income."""
+        self._check_open(amount)
+        check_account(savings_account, self.owner_id, amount, paying_out=True)
+        return self._record(FixedAssetTransaction.EXPENSE, 'DR', amount, timestamp,
+                            f'Expense: {description}', savings_account, 'DR')
+
+    def start_tenancy(self, amount: Decimal, start, duration, period, savings_account=None, timestamp=None):
+        """Let the asset out from `start`. With a savings account, the first period's rent
+        was received into it; otherwise the first rent is due on `start`."""
+        self._check_open()
+        if self.rent is not None and self.rent.is_active:
+            raise ValueError('End the current tenancy first')
+        with db_transaction.atomic():
+            self.rent = Rent.objects.create(amount=amount, date=start, duration=duration,
+                                            period=period, paid_until=start)
+            self.save()
+            if savings_account is not None:
+                self.collect_rent(savings_account, timestamp or start_of_day(start))
+        return self.rent
+
+    def collect_rent(self, savings_account, timestamp, amount: Money = None):
+        """Receive the rent for the next unpaid period into savings; the next rent then falls
+        due a term later. Returns the ledger entry."""
+        rent = self.rent
+        if rent is None or not rent.is_active:
+            raise ValueError(f'{self.name} has no active tenancy')
+        amount = Money(rent.amount, self.value.currency) if amount is None else amount
+        self._check_open(amount)
+        check_account(savings_account, self.owner_id, amount)
+
+        start = rent.due_date()
+        end = shift_months(start, rent.months())
+        with db_transaction.atomic():
+            entry = self._record(FixedAssetTransaction.RENT, 'CR', amount, timestamp,
+                                 f'Rent for {start:%d %b %Y} to {end:%d %b %Y}', savings_account, 'CR',
+                                 f'Rent from {self.name} for {start:%d %b %Y} to {end:%d %b %Y}',
+                                 rent=rent, period_start=start)
+            rent.paid_until = end
+            rent.save()
+        return entry
+
+    def end_tenancy(self):
+        if self.rent is None or not self.rent.is_active:
+            raise ValueError(f'{self.name} has no active tenancy')
+        self.rent.is_active = False
+        self.rent.save()
+
+    def resume_tenancy(self):
+        self._check_open()
+        if self.rent is None or self.rent.is_active:
+            raise ValueError(f'{self.name} has no ended tenancy to resume')
+        self.rent.is_active = True
+        self.rent.save()
+
+    # --- reading the ledger --------------------------------------------------------
+
+    def ledger(self):
+        """Entries oldest first, each with its effect on the value and the value after it.
+        Rent and expenses leave the value alone; a sale takes it to zero."""
+        rows, value = [], Money(0, self.value.currency)
+        entries = self.fixed_asset_transactions.select_related('reversed_by').order_by('timestamp', 'pk')
+        for entry in entries:
+            if entry.kind in (FixedAssetTransaction.RENT, FixedAssetTransaction.EXPENSE):
+                change = Money(0, value.currency)
+            elif entry.kind == FixedAssetTransaction.SALE:
+                change = -value
+            else:
+                change = entry.signed_amount()
+            value += change
+            rows.append({'entry': entry, 'change': change, 'value': value})
+        return rows
+
+    def _live_entries(self):
+        """Entries still in effect: a reversed entry and its reversal cancel out."""
+        return self.fixed_asset_transactions.filter(reverses__isnull=True, reversed_by__isnull=True)
+
+    def cost(self) -> Money:
+        """What has been paid for it: the purchase plus improvements."""
+        total = Money(0, self.value.currency)
+        for entry in self._live_entries().filter(kind__in=[FixedAssetTransaction.PURCHASE,
+                                                           FixedAssetTransaction.IMPROVE]):
+            total += entry.amount
+        return total
+
+    def income(self, year=None) -> dict:
+        """Rent collected, expenses paid and the net, all time or in one calendar year."""
+        zero = Money(0, self.value.currency)
+        totals = {'rent': zero, 'expenses': zero}
+        entries = self._live_entries().filter(kind__in=[FixedAssetTransaction.RENT, FixedAssetTransaction.EXPENSE])
+        if year is not None:
+            entries = entries.filter(timestamp__year=year)
+        for entry in entries:
+            key = 'rent' if entry.kind == FixedAssetTransaction.RENT else 'expenses'
+            totals[key] += entry.amount
+        totals['net'] = totals['rent'] - totals['expenses']
+        return totals
+
+    def sale_entry(self):
+        return self.fixed_asset_transactions.filter(kind=FixedAssetTransaction.SALE).first()
+
+    def gross_yield(self):
+        """A year's rent as a % of the value, while it is let."""
+        if self.rent is None or not self.rent.is_active or not self.value.amount:
+            return None
+        return (self.rent.annual_amount() / self.value.amount * 100).quantize(Decimal('0.1'))
+
+    # --- undoing a mistake -------------------------------------------------------
+
+    def reversible_entry(self):
+        """The entry "Reverse" would undo: the latest one still in effect, if it is a kind
+        that can be undone (not the purchase or the sale)."""
+        if not self.is_active:
+            return None
+        latest = self._live_entries().order_by('-timestamp', '-pk').first()
+        return latest if latest and latest.kind in FixedAssetTransaction.REVERSIBLE else None
+
+    def reverse_entry(self, entry, timestamp, reason):
+        """Undo `entry` with an equal and opposite one, putting back what it changed: the
+        value, the savings account it used, and for rent, when the next rent is due.
+        Returns the reversal entry."""
+        if entry.fixed_asset_id != self.pk or entry != self.reversible_entry():
+            raise ValueError('Only the latest entry of an asset you still own can be reversed')
+
+        savings_account = savings_type = None
+        if entry.kind in FixedAssetTransaction.MOVES_CASH:
+            if entry.savings_entry_id is None:
+                raise ValueError('The savings entry this used is gone, so it cannot be reversed here')
+            savings_account = entry.savings_entry.savings
+            savings_type = 'CR' if entry.savings_entry.transaction_type == 'DR' else 'DR'
+            if savings_type == 'DR' and savings_account.value < entry.amount:
+                raise ValueError(f'Insufficient funds: {savings_account.holder} has {savings_account.value}')
+
+        with db_transaction.atomic():
+            if entry.kind in (FixedAssetTransaction.IMPROVE, FixedAssetTransaction.REVALUE):
+                self.value -= entry.signed_amount()
+                self.save()
+            if entry.kind == FixedAssetTransaction.RENT and entry.rent_id and entry.rent_id == self.rent_id:
+                self.rent.paid_until = entry.period_start
+                self.rent.save()
+            return self._record(entry.kind, 'DR' if entry.transaction_type == 'CR' else 'CR', entry.amount,
+                                timestamp, f'Reversal of "{entry.description}": {reason}',
+                                savings_account, savings_type, reverses=entry)
 
 
 class Liability(models.Model):
@@ -1279,6 +1512,21 @@ class BusinessTransaction(models.Model):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"
     
 class FixedAssetTransaction(models.Model):
+    # What the entry was. CR adds to the asset's value, DR takes from it, except rent and
+    # expenses (income, the value is unchanged) and a sale (the amount is the price).
+    PURCHASE, IMPROVE, REVALUE = 'PURCHASE', 'IMPROVE', 'REVALUE'
+    RENT, EXPENSE, SALE = 'RENT', 'EXPENSE', 'SALE'
+    KIND_CHOICES = [
+        (PURCHASE, 'Purchase'),
+        (IMPROVE, 'Improvement'),
+        (REVALUE, 'Revaluation'),
+        (RENT, 'Rent'),
+        (EXPENSE, 'Expense'),
+        (SALE, 'Sale'),
+    ]
+    # Kinds that "Reverse" can undo, and those that moved cash through savings
+    REVERSIBLE = (IMPROVE, REVALUE, RENT, EXPENSE)
+    MOVES_CASH = (IMPROVE, RENT, EXPENSE)
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="user_fixed_asset_transactions")
     fixed_asset = models.ForeignKey(FixedAsset, on_delete=models.CASCADE, related_name='fixed_asset_transactions')
@@ -1286,6 +1534,24 @@ class FixedAssetTransaction(models.Model):
     description = models.TextField(blank=True)
     timestamp = models.DateTimeField(default=timezone.now)
     transaction_type = models.CharField(max_length=2) # DR or CR
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    # The savings entry on the other side, for entries that move cash
+    savings_entry = models.OneToOneField('SavingsTransaction', null=True, blank=True,
+                                         on_delete=models.SET_NULL, related_name='fixed_asset_entry')
+    # Set on a reversal: the entry it undoes (each entry can be reversed once)
+    reverses = models.OneToOneField('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='reversed_by')
+    # For rent: the tenancy and the start of the period it paid for
+    rent = models.ForeignKey(Rent, null=True, blank=True, on_delete=models.SET_NULL, related_name='payments')
+    period_start = models.DateField(null=True, blank=True)
+
+    def signed_amount(self) -> Money:
+        return self.amount if self.transaction_type == 'CR' else -self.amount
+
+    @property
+    def is_reversal_pair(self):
+        """A reversal, or an entry that has been reversed: together they cancel out."""
+        return self.reverses_id is not None or hasattr(self, 'reversed_by')
 
     def __str__(self):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"

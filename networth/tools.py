@@ -226,7 +226,7 @@ def get_assets_liabilities(owner):
     stocks = Stock.objects.filter(owner=owner)
     savings = Saving.objects.filter(owner=owner)
     business = Business.objects.filter(owner=owner).filter(is_active=True)
-    fixed_asset = FixedAsset.objects.filter(owner=owner)
+    fixed_asset = FixedAsset.objects.filter(owner=owner).filter(is_active=True)
     liabilities = BorrowedFund.objects.filter(owner=owner)
     return {'investments': investments, 'stocks': stocks, 'savings': savings, 'business': business,
             'fixed_asset': fixed_asset, 'liabilities': liabilities}
@@ -657,7 +657,7 @@ def networth_ratio(owner, country, currency, base_currency='USD'):
         total_value = saving.aggregate(Sum('value'))['value__sum'] if saving.exists() else Decimal('0')
         stack = [total_value]
         
-        fixed = FixedAsset.objects.filter(owner=owner).filter(host_country=country).filter(value_currency=cur)
+        fixed = FixedAsset.objects.filter(owner=owner).filter(host_country=country).filter(value_currency=cur).filter(is_active=True)
         total_value = fixed.aggregate(Sum('value'))['value__sum'] if fixed.exists() else Decimal('0')
         stack.append(total_value)
 
@@ -688,7 +688,7 @@ def networth_ratio(owner, country, currency, base_currency='USD'):
 
 def number_of_instruments(username):
     "Assets with potentials to generate wealth"
-    fixed = FixedAsset.objects.filter(owner__username=username).filter(value__gt=0).count()
+    fixed = FixedAsset.objects.filter(owner__username=username).filter(is_active=True).count()
     invest = Investment.objects.filter(owner__username=username).filter(is_active=True).count()
     biz = Business.objects.filter(owner__username=username).filter(is_active=True).count()
     stock = Stock.objects.filter(owner__username=username).filter(units__gt=0).count()
@@ -720,7 +720,7 @@ def networth_by_currency(currency, owner):
     investments = Investment.objects.filter(owner=owner).filter(is_active=True).filter(principal_currency=currency)
     stocks = Stock.objects.filter(owner=owner).filter(unit_cost_currency=currency)
     business = Business.objects.filter(owner=owner).filter(unit_cost_currency=currency).filter(is_active=True)
-    fixed_asset = FixedAsset.objects.filter(owner=owner).filter(value_currency=currency)
+    fixed_asset = FixedAsset.objects.filter(owner=owner).filter(value_currency=currency).filter(is_active=True)
     liability = BorrowedFund.objects.filter(owner=owner).filter(settlement_amount_currency=currency).filter(is_active=True)
     
     # get the aggregate
@@ -777,20 +777,29 @@ class AggregatedAsset:
         
         
     def real_estate(self):
-        # All rented real estate 
+        """Value (USD) of the fixed assets sold in the year, and the year's earnings from
+        fixed assets (USD): rent collected, less expenses, plus gains or losses on those
+        sales. A sold asset keeps its value as it was when sold, so the gain is price - value."""
         fixed_asset_sum, earning_sum = Money(0.0, 'USD'), Money(0.0, 'USD')
-        transactions = FixedAssetTransaction.objects.filter(fixed_asset__owner=self.owner).filter(transaction_type='DR')
-        if transactions.exists():
-            if self.year is not None:
-                transactions = transactions.filter(rent__date__year=self.year)
-            for transaction in transactions:
-                fixed_asset_usd = Money(transaction.fixed_asset.value.amount/exchange_rate(transaction.fixed_asset.value.currency)[0].amount, 'USD')
-                fixed_asset_sum += fixed_asset_usd
-                earning_usd = Money(transaction.rent.amount.amount/exchange_rate(transaction.rent.amount.currency)[0].amount, 'USD')
-                earning_sum += earning_usd
-        
+
+        def usd(money):
+            return Money(money.amount / exchange_rate(money.currency)[0].amount, 'USD')
+
+        entries = FixedAssetTransaction.objects.filter(
+            fixed_asset__owner=self.owner,
+            kind__in=[FixedAssetTransaction.RENT, FixedAssetTransaction.EXPENSE, FixedAssetTransaction.SALE],
+            reverses__isnull=True, reversed_by__isnull=True).select_related('fixed_asset')
+        if self.year is not None:
+            entries = entries.filter(timestamp__year=self.year)
+        for entry in entries:
+            if entry.kind == FixedAssetTransaction.RENT:
+                earning_sum += usd(entry.amount)
+            elif entry.kind == FixedAssetTransaction.EXPENSE:
+                earning_sum -= usd(entry.amount)
+            else:
+                fixed_asset_sum += usd(entry.fixed_asset.value)
+                earning_sum += usd(entry.amount - entry.fixed_asset.value)
         return fixed_asset_sum, earning_sum
-    
 
     def business(self):
         """Capital (USD) of the businesses liquidated in the year, FY ending 31st December,

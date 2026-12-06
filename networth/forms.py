@@ -328,73 +328,249 @@ class BusinessCreateForm(forms.ModelForm):
             raise ValidationError(f"Insufficient fund in saving account. You need {unit_cost * shares}")
         return cleaned_data
 
+class SavingsAccountField(forms.ModelChoiceField):
+    """A savings account, shown by holder and balance."""
+
+    def label_from_instance(self, obj):
+        return f'{obj.holder} ({obj.value})'
+
+
+def date_time_field(label='Date'):
+    return forms.DateTimeField(label=label, initial=timezone.now,
+                               widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}))
+
+
 class FixedAssetCreateForm(forms.ModelForm):
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+    """Add a fixed asset: bought from savings, or one already owned."""
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), initial=datetime.date.today,
+                           label='Date acquired')
+    savings_account = SavingsAccountField(
+        queryset=Saving.objects.none(), required=False, label='Paid from',
+        empty_label='Not paid from savings (already owned)',
+        help_text='The price comes out of this account. Leave empty for an asset you already own.')
 
     class Meta:
         model = FixedAsset
-        fields = ['name', 'date', 'value', 'host_country', 'growth_rate']
+        fields = ['name', 'value', 'date', 'savings_account', 'host_country', 'growth_rate', 'description']
+        labels = {'value': 'Price / value', 'growth_rate': 'Expected growth (% a year)'}
+        help_texts = {'growth_rate': 'Used only for forecasts.'}
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        self.user = kwargs.pop('user')
+        savings_account = kwargs.pop('savings_account', None)
         super().__init__(*args, **kwargs)
+        self.fields['savings_account'].queryset = Saving.objects.filter(owner=self.user)
+        if savings_account is not None:
+            # The view swaps in its own location field, so preset through `initial`
+            self.initial.setdefault('savings_account', savings_account.pk)
+            self.initial.setdefault('value', [None, str(savings_account.value.currency)])
+            self.initial.setdefault('host_country', savings_account.host_country)
 
-        if self.pk:
-            self.savings_account = Saving.objects.get(pk=self.pk)
-        
+    def clean_name(self):
+        name = self.cleaned_data['name'].strip()
+        clash = FixedAsset.objects.filter(owner=self.user, is_active=True, name__iexact=name)
+        if clash.exists():
+            raise ValidationError(f'You already have a fixed asset called {clash.first().name}.')
+        return name
 
     def clean(self):
-        if self.savings_account.value.currency != self.cleaned_data['value'].currency:
-            raise ValidationError(
-                "Currency mismatch: A foreign account cannot be used to purchase fixed asset")
+        cleaned_data = super().clean()
+        value, savings = cleaned_data.get('value'), cleaned_data.get('savings_account')
+        if value is None:
+            return cleaned_data
+        if value.amount <= 0:
+            self.add_error('value', 'Enter a value above zero.')
+        elif savings is not None:
+            if savings.value.currency != value.currency:
+                self.add_error('savings_account', f'Choose an account in {value.currency}.')
+            elif savings.value < value:
+                self.add_error('savings_account', f'Insufficient funds: {savings.holder} has {savings.value}.')
+        return cleaned_data
 
-        if self.savings_account.value < self.cleaned_data['value']:
-            raise ValidationError(
-                f"Insufficient fund in saving account. You have {self.savings_account.value} only")
 
 class FixedAssetUpdateForm(forms.ModelForm):
-    # date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
+    """Edit the details. Value changes go through revalue, improve or sell so the ledger
+    keeps track of them."""
 
     class Meta:
         model = FixedAsset
-        fields = ['name', 'host_country', 'growth_rate']
+        fields = ['name', 'host_country', 'growth_rate', 'description']
+        labels = {'growth_rate': 'Expected growth (% a year)'}
 
-class FixedAssetRentForm(forms.ModelForm):
 
-    # amount = forms.DecimalField(max_digits=12, decimal_places=2)
-    date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date'}),
-        initial=datetime.date.today
-    )
-    # duration = forms.IntegerField(initial=1)
-    period = forms.ChoiceField(choices=[("Y", "Year"), ("M", 'Month')])
+class FixedAssetFormMixin:
+    """Forms for one asset: amounts are in the asset's currency, and cash moves through
+    the owner's savings accounts in that currency."""
+    paying_out = False      # whether the savings account pays (needs the funds)
+
+    def __init__(self, *args, **kwargs):
+        self.asset = kwargs.pop('asset')
+        self.user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        self.currency = self.asset.value.currency
+        if 'savings_account' in self.fields:
+            qs = Saving.objects.filter(owner=self.user, value_currency=self.currency)
+            self.fields['savings_account'].queryset = qs
+            if self.fields['savings_account'].required:
+                self.fields['savings_account'].initial = qs.first()
+
+    def money(self, name):
+        value = self.cleaned_data.get(name)
+        return None if value is None else Money(value, self.currency)
+
+    def clean(self):
+        cleaned_data = super().clean()
+        amount, savings = cleaned_data.get('amount'), cleaned_data.get('savings_account')
+        if self.paying_out and amount is not None and savings is not None and savings.value < amount:
+            self.add_error('amount', f'Insufficient funds: {savings.holder} has {savings.value}.')
+        return cleaned_data
+
+
+def amount_field(label='Amount', **kwargs):
+    return forms.DecimalField(label=label, max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
+                              widget=forms.NumberInput(), **kwargs)
+
+
+class FixedAssetImproveForm(FixedAssetFormMixin, forms.Form):
+    paying_out = True
+    amount = amount_field(help_text='Adds to the value, e.g. an extension or a new roof. '
+                                    'For repairs and running costs use Expense.')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid from')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def clean_amount(self):
+        return self.money('amount')
+
+
+class FixedAssetExpenseForm(FixedAssetFormMixin, forms.Form):
+    paying_out = True
+    amount = amount_field(help_text='Repairs, tax, insurance, agent fees: comes off the income, '
+                                    'the value is unchanged.')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid from')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200)
+
+    def clean_amount(self):
+        return self.money('amount')
+
+
+class FixedAssetRevalueForm(FixedAssetFormMixin, forms.Form):
+    new_value = amount_field(label='New value')
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200, help_text='E.g. professional valuation, market estimate.')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['new_value'].help_text = f'In {self.currency}. It is now {self.asset.value}.'
+
+    def clean_new_value(self):
+        value = self.money('new_value')
+        if value == self.asset.value:
+            raise ValidationError(f'That is the current value ({value}).')
+        return value
+
+
+class FixedAssetSellForm(FixedAssetFormMixin, forms.Form):
+    price = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0'),
+                               widget=forms.NumberInput(), label='Sale price')
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into', required=False,
+                                          help_text='Not needed when it was disposed of for nothing.')
+    timestamp = date_time_field()
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['price'].help_text = (f'In {self.currency}. Its value is {self.asset.value}; '
+                                          f'the difference is the gain or loss.')
+        self.fields['savings_account'].initial = self.fields['savings_account'].queryset.first()
+
+    def clean_price(self):
+        return self.money('price')
+
+    def clean(self):
+        cleaned_data = super().clean()
+        price = cleaned_data.get('price')
+        if price is not None and price.amount and cleaned_data.get('savings_account') is None:
+            self.add_error('savings_account', 'Choose the account the money went into.')
+        return cleaned_data
+
+
+class FixedAssetTenancyForm(FixedAssetFormMixin, forms.Form):
+    """Let the asset out."""
+    amount = amount_field(label='Rent')
+    duration = forms.IntegerField(min_value=1, initial=1, label='Paid every')
+    period = forms.ChoiceField(choices=Rent.PERIOD_CHOICES, initial=Rent.YEAR, label='')
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), initial=datetime.date.today,
+                           label='Tenancy starts')
+    savings_account = SavingsAccountField(
+        queryset=Saving.objects.none(), required=False, label='First rent received into',
+        empty_label='Not received yet (due on the start date)')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['amount'].help_text = f'In {self.currency}, for each period.'
+        previous = self.asset.rent
+        if previous is not None and not self.is_bound:      # start from the last tenancy's terms
+            self.initial.update(amount=previous.amount, duration=previous.duration, period=previous.period,
+                                date=previous.due_date())
+
+
+class FixedAssetTenancyUpdateForm(forms.ModelForm):
+    """Change the terms of the current tenancy, or correct when the next rent is due."""
+    paid_until = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), label='Next rent due')
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), label='Tenancy started')
+    duration = forms.IntegerField(min_value=1, label='Paid every')
 
     class Meta:
         model = Rent
-        fields = ('amount', 'date', 'duration', 'period')
+        fields = ('amount', 'duration', 'period', 'date', 'paid_until')
+        labels = {'amount': 'Rent', 'period': ''}
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        kwargs.pop('asset', None)
+        kwargs.pop('user', None)
         super().__init__(*args, **kwargs)
+        self.initial.setdefault('paid_until', self.instance.due_date())
 
-        if self.pk:
-            self.fixed_asset = FixedAsset.objects.get(pk=self.pk)
+    def clean_amount(self):
+        amount = self.cleaned_data['amount']
+        if amount <= 0:
+            raise ValidationError('Enter a rent above zero.')
+        return amount
 
-    # def clean(self):
-    #     self.cleaned_data['amount'] = Money(self.cleaned_data['amount'], self.fixed_asset.value.currency)
-    
-class FixedAssetCollectRentForm(forms.Form):
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none())
+
+class FixedAssetCollectRentForm(FixedAssetFormMixin, forms.Form):
+    amount = amount_field()
+    savings_account = SavingsAccountField(queryset=Saving.objects.none(), label='Paid into')
+    timestamp = date_time_field('Date received')
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        super().__init__(*args, **kwargs)
+        rent = self.asset.rent
+        self.fields['amount'].initial = rent.amount
+        self.fields['amount'].help_text = (f'In {self.currency}. Pays for the {rent.term()} from '
+                                           f'{rent.due_date():%d %b %Y}.')
+
+    def clean_amount(self):
+        return self.money('amount')
+
+
+class FixedAssetReverseForm(FixedAssetFormMixin, forms.Form):
+    timestamp = date_time_field()
+    reason = forms.CharField(max_length=200, help_text='Why the entry is being undone.')
+
+    def __init__(self, *args, **kwargs):
+        self.entry = kwargs.pop('entry')
         super().__init__(*args, **kwargs)
 
-        if self.pk:
-            fixed_asset = FixedAsset.objects.get(pk=self.pk)
-            currency = fixed_asset.value.currency
-            self.fields['savings_account'].queryset = Saving.objects.filter(value_currency=currency)
-            
+    def clean_timestamp(self):
+        timestamp = self.cleaned_data['timestamp']
+        if timestamp < self.entry.timestamp:
+            raise ValidationError(f'The reversal cannot be dated before the entry '
+                                  f'({timezone.localtime(self.entry.timestamp):%Y-%m-%d %H:%M}).')
+        return timestamp
+
 
 class BusinessUpdateForm(forms.ModelForm):
     """Edit a business's details. Capital (shares and unit cost) is left out on purpose:

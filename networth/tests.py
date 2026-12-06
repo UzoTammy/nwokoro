@@ -13,7 +13,8 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import Business, BusinessTransaction, ExchangeRate, Saving, SavingsTransaction
+from .models import (Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Rent, Saving,
+                     SavingsTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
 STATIC = {
@@ -1074,3 +1075,244 @@ class BusinessReverseTest(TestCase):
                                 timestamp=self.at(12, 31))
         self.assertRedirects(self.client.get(self.reverse_url(entry)),
                              reverse('networth-business-detail', args=[self.business.pk]))
+
+
+class FixedAssetTestBase(TestCase):
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(50000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def make_asset(self, value=20000, savings=None):
+        return FixedAsset.acquire(owner=self.owner, name='Cottage', value=Money(value, 'CAD'),
+                                  date=datetime.date(2026, 1, 15), host_country='CA', savings_account=savings)
+
+    def url(self, name, asset, *args):
+        return reverse(f'networth-fixed-asset-{name}', args=[asset.pk, *args])
+
+    def at(self, month, day):
+        return timezone.make_aware(datetime.datetime(2026, month, day, 9, 0))
+
+    def refresh(self, *objects):
+        for obj in objects:
+            obj.refresh_from_db()
+
+
+class FixedAssetCreateTest(FixedAssetTestBase):
+    """Adding a fixed asset: bought from savings, or already owned."""
+
+    def post(self, url=None, **data):
+        payload = {'name': 'Cottage', 'value_0': '20000', 'value_1': 'CAD', 'date': '2026-01-15',
+                   'savings_account': self.saving.pk, 'host_country': 'CA', 'growth_rate': '3',
+                   'description': 'Lakeside'}
+        payload.update(data)
+        return self.client.post(url or reverse('networth-fixed-asset-add'), payload)
+
+    def test_bought_from_savings(self):
+        response = self.post()
+        asset = FixedAsset.objects.get()
+        self.assertRedirects(response, self.url('detail', asset))
+        self.assertEqual((asset.value, asset.host_country, asset.growth_rate, asset.description),
+                         (Money(20000, 'CAD'), 'CA', 3.0, 'Lakeside'))
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(30000, 'CAD'))
+        entry = asset.fixed_asset_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type), (FixedAssetTransaction.PURCHASE, 'CR'))
+        self.assertEqual(entry.savings_entry.transaction_type, 'DR')
+        self.assertEqual(asset.cost(), Money(20000, 'CAD'))
+
+    def test_already_owned_moves_no_cash(self):
+        self.post(savings_account='')
+        asset = FixedAsset.objects.get()
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(50000, 'CAD'))
+        self.assertIsNone(asset.fixed_asset_transactions.get().savings_entry)
+
+    def test_from_a_savings_page_presets_the_account(self):
+        url = reverse('networth-fixed-asset-create', args=[self.saving.pk])
+        form = self.client.get(url).context['form']
+        self.assertEqual(form.initial['savings_account'], self.saving.pk)
+        self.assertRedirects(self.post(url), self.url('detail', FixedAsset.objects.get()))
+
+    def test_refuses_wrong_currency_short_funds_and_other_users_accounts(self):
+        self.assertIn('savings_account', self.post(value_1='NGN').context['form'].errors)
+        self.assertIn('savings_account', self.post(value_0='60000').context['form'].errors)
+        other = Saving.objects.create(owner=make_user('other@example.com'), holder='Other', host_country='CA',
+                                      value=Money(90000, 'CAD'))
+        self.assertIn('savings_account', self.post(savings_account=other.pk).context['form'].errors)
+        self.assertEqual(self.client.get(reverse('networth-fixed-asset-create', args=[other.pk])).status_code, 404)
+        self.assertFalse(FixedAsset.objects.exists())
+
+
+class FixedAssetOwnershipTest(FixedAssetTestBase):
+
+    def test_other_users_get_404(self):
+        asset = self.make_asset()
+        self.client.force_login(make_user('other@example.com'))
+        for name in ('detail', 'update', 'revalue', 'improve', 'expense', 'sell', 'rent', 'rent-collect'):
+            self.assertEqual(self.client.get(self.url(name, asset)).status_code, 404, name)
+        self.assertEqual(self.client.post(self.url('rent-stop', asset)).status_code, 404)
+
+
+class FixedAssetValueTest(FixedAssetTestBase):
+
+    def test_revalue_and_reverse(self):
+        asset = self.make_asset()
+        response = self.client.post(self.url('revalue', asset), {'new_value': '25000', 'timestamp': '2026-06-01T09:00',
+                                                                 'reason': 'Valuation'})
+        self.assertRedirects(response, self.url('detail', asset))
+        self.refresh(asset)
+        self.assertEqual(asset.value, Money(25000, 'CAD'))
+        self.assertEqual(asset.ledger()[-1]['value'], Money(25000, 'CAD'))
+        self.assertEqual(asset.cost(), Money(20000, 'CAD'))
+
+        entry = asset.reversible_entry()
+        self.client.post(self.url('reverse', asset, entry.pk), {'timestamp': '2026-06-02T09:00', 'reason': 'Typo'})
+        self.refresh(asset)
+        self.assertEqual(asset.value, Money(20000, 'CAD'))
+        self.assertIsNone(asset.reversible_entry())     # only the purchase is left
+
+    def test_improvement_adds_to_value_and_cost_and_reverses(self):
+        asset = self.make_asset(savings=self.saving)
+        self.client.post(self.url('improve', asset), {'amount': '5000', 'savings_account': self.saving.pk,
+                                                      'timestamp': '2026-03-01T09:00', 'description': 'Deck'})
+        self.refresh(asset, self.saving)
+        self.assertEqual((asset.value, asset.cost(), self.saving.value),
+                         (Money(25000, 'CAD'), Money(25000, 'CAD'), Money(25000, 'CAD')))
+
+        asset.reverse_entry(asset.reversible_entry(), self.at(3, 2), 'Wrong asset')
+        self.refresh(asset, self.saving)
+        self.assertEqual((asset.value, asset.cost(), self.saving.value),
+                         (Money(20000, 'CAD'), Money(20000, 'CAD'), Money(30000, 'CAD')))
+
+    def test_expense_leaves_value_and_reduces_income(self):
+        asset = self.make_asset()
+        self.client.post(self.url('expense', asset), {'amount': '300', 'savings_account': self.saving.pk,
+                                                      'timestamp': '2026-03-01T09:00', 'description': 'Plumber'})
+        self.refresh(asset, self.saving)
+        self.assertEqual(asset.value, Money(20000, 'CAD'))
+        self.assertEqual(self.saving.value, Money(49700, 'CAD'))
+        self.assertEqual(asset.income(2026)['net'], Money(-300, 'CAD'))
+
+    def test_insufficient_funds_refused(self):
+        asset = self.make_asset()
+        response = self.client.post(self.url('improve', asset), {'amount': '60000', 'savings_account': self.saving.pk,
+                                                                 'timestamp': '2026-03-01T09:00'})
+        self.assertIn('Insufficient', ' '.join(response.context['form'].errors['amount']))
+
+
+class FixedAssetRentTest(FixedAssetTestBase):
+
+    def test_shift_months_handles_year_end_and_short_months(self):
+        self.assertEqual(shift_months(datetime.date(2025, 12, 1), 12), datetime.date(2026, 12, 1))
+        self.assertEqual(shift_months(datetime.date(2025, 12, 1), 1), datetime.date(2026, 1, 1))
+        self.assertEqual(shift_months(datetime.date(2026, 1, 31), 1), datetime.date(2026, 2, 28))
+        rent = Rent(amount=Decimal('100'), date=datetime.date(2025, 12, 1), duration=12, period='M')
+        self.assertEqual(rent.due_date(), datetime.date(2026, 12, 1))     # used to crash
+
+    def test_let_collect_and_reverse(self):
+        asset = self.make_asset()
+        response = self.client.post(self.url('rent', asset), {'amount': '1200', 'duration': '1', 'period': 'Y',
+                                                              'date': '2026-02-01', 'savings_account': ''})
+        self.assertRedirects(response, self.url('detail', asset))
+        self.refresh(asset)
+        rent = asset.rent
+        self.assertEqual(rent.due_date(), datetime.date(2026, 2, 1))      # first rent due on the start date
+        self.assertEqual(asset.gross_yield(), Decimal('6.0'))
+
+        self.client.post(self.url('rent-collect', asset), {'amount': '1200', 'savings_account': self.saving.pk,
+                                                           'timestamp': '2026-02-01T10:00'})
+        self.refresh(rent, self.saving)
+        self.assertEqual(rent.due_date(), datetime.date(2027, 2, 1))
+        self.assertEqual(self.saving.value, Money(51200, 'CAD'))
+        entry = asset.fixed_asset_transactions.get(kind=FixedAssetTransaction.RENT)
+        self.assertEqual((entry.period_start, entry.savings_entry.transaction_type), (datetime.date(2026, 2, 1), 'CR'))
+        self.assertEqual(asset.income(2026)['rent'], Money(1200, 'CAD'))
+        self.assertEqual(asset.value, Money(20000, 'CAD'))
+
+        asset.reverse_entry(asset.reversible_entry(), self.at(2, 2), 'Bounced')
+        self.refresh(rent, self.saving)
+        self.assertEqual(rent.due_date(), datetime.date(2026, 2, 1))
+        self.assertEqual(self.saving.value, Money(50000, 'CAD'))
+        self.assertEqual(asset.income(2026)['rent'], Money(0, 'CAD'))
+
+    def test_first_rent_received_at_start(self):
+        asset = self.make_asset()
+        asset.start_tenancy(Decimal('100'), datetime.date(2026, 3, 1), 1, 'M', self.saving)
+        self.assertEqual(asset.rent.due_date(), datetime.date(2026, 4, 1))
+        self.assertEqual(asset.income()['rent'], Money(100, 'CAD'))
+
+    def test_overdue_and_end_resume_are_post_only(self):
+        asset = self.make_asset()
+        asset.start_tenancy(Decimal('100'), timezone.localdate() - datetime.timedelta(days=3), 1, 'M')
+        self.assertTrue(asset.rent.is_overdue())
+        self.assertContains(self.client.get(reverse('fixed-asset-list')), 'Rent to collect')
+
+        self.assertEqual(self.client.get(self.url('rent-stop', asset)).status_code, 405)
+        self.client.post(self.url('rent-stop', asset))
+        self.refresh(asset.rent)
+        self.assertFalse(asset.rent.is_active)
+        self.assertRedirects(self.client.get(self.url('rent-collect', asset)), self.url('detail', asset))
+        self.client.post(self.url('rent-restore', asset))
+        self.refresh(asset.rent)
+        self.assertTrue(asset.rent.is_active)
+
+    def test_cannot_start_a_second_tenancy(self):
+        asset = self.make_asset()
+        asset.start_tenancy(Decimal('100'), datetime.date(2026, 3, 1), 1, 'M')
+        self.assertRedirects(self.client.get(self.url('rent', asset)), self.url('detail', asset))
+
+    def test_edit_tenancy_only_the_current_one(self):
+        asset = self.make_asset()
+        rent = asset.start_tenancy(Decimal('100'), datetime.date(2026, 3, 1), 1, 'M')
+        response = self.client.post(self.url('rent-update', asset, rent.pk),
+                                    {'amount': '150', 'duration': '1', 'period': 'M', 'date': '2026-03-01',
+                                     'paid_until': '2026-05-01'})
+        self.assertRedirects(response, self.url('detail', asset))
+        self.refresh(rent)
+        self.assertEqual((rent.amount, rent.due_date()), (Decimal('150'), datetime.date(2026, 5, 1)))
+        self.assertRedirects(self.client.get(self.url('rent-update', asset, rent.pk + 99)), self.url('detail', asset))
+
+
+class FixedAssetSaleTest(FixedAssetTestBase):
+
+    def test_sale_pays_savings_and_takes_it_off_the_books(self):
+        asset = self.make_asset(savings=self.saving)
+        asset.start_tenancy(Decimal('100'), datetime.date(2026, 3, 1), 1, 'M')
+        before = networth_by_currency('CAD', self.owner)
+        response = self.client.post(self.url('sell', asset), {'price': '23000', 'savings_account': self.saving.pk,
+                                                              'timestamp': '2026-09-01T09:00'})
+        self.assertRedirects(response, self.url('detail', asset))
+        self.refresh(asset, self.saving)
+        self.assertFalse(asset.is_active)
+        self.assertFalse(asset.rent.is_active)
+        self.assertEqual(self.saving.value, Money(53000, 'CAD'))
+        self.assertEqual(networth_by_currency('CAD', self.owner), before + 3000)
+        self.assertNotIn(asset, get_assets_liabilities(owner=self.owner)['fixed_asset'])
+        self.assertEqual(asset.ledger()[-1]['value'], Money(0, 'CAD'))
+
+        value, earnings = AggregatedAsset(self.owner, 2026).real_estate()
+        self.assertAlmostEqual(float(value.amount), 20000 / 1.4, places=2)
+        self.assertAlmostEqual(float(earnings.amount), 3000 / 1.4, places=2)
+
+        # A sold asset takes no more actions
+        for name in ('revalue', 'improve', 'expense', 'sell', 'rent'):
+            self.assertRedirects(self.client.get(self.url(name, asset)), self.url('detail', asset))
+        self.assertIsNone(asset.reversible_entry())
+        self.assertContains(self.client.get(reverse('fixed-asset-list')), 'Sold')
+
+    def test_disposal_for_nothing_needs_no_account(self):
+        asset = self.make_asset()
+        self.client.post(self.url('sell', asset), {'price': '0', 'savings_account': '', 'timestamp': '2026-09-01T09:00'})
+        self.refresh(asset)
+        self.assertFalse(asset.is_active)
+        response = self.client.post(self.url('sell', self.make_asset_named('Truck')),
+                                    {'price': '10', 'savings_account': '', 'timestamp': '2026-09-01T09:00'})
+        self.assertIn('savings_account', response.context['form'].errors)
+
+    def make_asset_named(self, name):
+        return FixedAsset.acquire(owner=self.owner, name=name, value=Money(500, 'CAD'),
+                                  date=datetime.date(2026, 1, 1), host_country='CA')

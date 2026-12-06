@@ -1,65 +1,138 @@
 {% extends 'core/base.html' %}
-{% load custom_tag %}
 
 {% block content %}
-<div class="container">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-8">
-            <h3>{{object}}</h3>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Name<span class="float-right">{{object.name}}</span></li>
-                <li class="list-group-item">Value<span class="float-right">{{object.value}}</span></li>
-                <li class="list-group-item">Value Date<span class="float-right">{{object.date}}</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                {% if object.rent %}
-                    {% if request.GET.rent == 'hide' or not request.GET %}
-                    <li class="list-group-item">This property is rented
-                        <span class="float-right"><a href="?rent=show">show</a></span>
-                    </li>
-                    {% endif %}
-                    
-                    {% if request.GET.rent == 'show' %}
-                    <li class="list-group-item">
-                        <ul class="list-group list-group-flush shadow-lg">
-                            <li class="list-group-item list-group-item-secondary"><span class="text-info">Rent Info</span>
-                                - {% if object.rent.is_active %}<span class="text-success">Active</span>  {% else %} <span class="text-danger">Inactive</span> {% endif %}
-                                <a class="float-right" href="?rent=hide">hide</a></li>
-                            <li class="list-group-item list-group-item-secondary">Amount <span class="float-right">{{object.value.currency}}{{object.rent.amount}}</span></li>
-                            <li class="list-group-item list-group-item-secondary">Date Rented <span class="float-right">{{object.rent.date}} 
-                                for {{object.rent.duration}}{% if object.rent.period == 'M' %} Month {% else %} Year {% endif %}</span>
-                            </li>
-                            <li class="list-group-item list-group-item-secondary">Due Date <span class="float-right">{{object.rent.due_date}}</span></li>
-                            <li class="list-group-item list-group-item-secondary">
-                                <a class="btn btn-outline-dark btn-sm" href="{% url 'networth-fixed-asset-rent-update' object.pk object.rent.pk %}">Update</a>
-                                {% if object.rent.is_active %}
-                                <a class="btn btn-outline-dark btn-sm" href="{% url 'networth-fixed-asset-rent-collect' object.pk %}">Collect Rent</a>
-                                
-                                <span class="float-right">
-                                    <a class="btn btn-outline-dark btn-sm" href="{% url 'networth-fixed-asset-rent-stop' object.pk %}">Stop <i class="fa fa-stop text-danger"></i></a>
-                                </span>
-                                {% endif %}
-                            </li>
-                        </ul>
-                    </li>
-                    {% endif %}
-                    {% else %}
-                    <li class="list-group-item text-center text-danger">This property is not rented</li>
-                {% endif %}
-            </ul>
-            <hr>
-            <div class="row">
-                <div class="col">
-                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-update' object.pk %}">Update</a>
-                    {% if not object.rent %}
-                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-rent' object.pk %}">Create Rent</a>
-                    {% endif %}
-                    {% if object.rent and not object.rent.is_active %}
-                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-rent-restore' object.pk %}">Restore Rent</a>
-                    {% endif %}
-                    <a class="btn btn-outline-dark float-right" href="{% url 'networth-home' %}">Back</a>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>
+                {{object.name}}
+                {% if object.is_active %}<span class="badge badge-success">Owned</span>
+                {% else %}<span class="badge badge-secondary">Sold</span>{% endif %}
+            </h3>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
 
+            <div class="row">
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">{% if object.is_active %}Value{% else %}Value when sold{% endif %}
+                            <span class="float-right font-weight-bold">{{object.value}}</span></li>
+                        <li class="list-group-item">Cost (purchase + improvements)<span class="float-right">{{cost}}</span></li>
+                        <li class="list-group-item">Unrealised gain
+                            <span class="float-right {% if gain.amount < 0 %}text-danger{% elif gain.amount > 0 %}text-success{% endif %}">{{gain}}</span></li>
+                        <li class="list-group-item">Acquired<span class="float-right">{{object.date}}</span></li>
+                        <li class="list-group-item">Location<span class="float-right">{{object.host_country}}</span></li>
+                        <li class="list-group-item">Expected growth<span class="float-right">{{object.growth_rate}}% a year</span></li>
+                        {% if sale %}
+                        <li class="list-group-item">Sold {{sale.timestamp|date:"Y-m-d"}} for<span class="float-right">{{sale.amount}}</span></li>
+                        <li class="list-group-item">Gain/loss on sale
+                            <span class="float-right {% if sale_gain.amount < 0 %}text-danger{% elif sale_gain.amount > 0 %}text-success{% endif %}">{{sale_gain}}</span></li>
+                        {% endif %}
+                    </ul>
+                </div>
+
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        {% with rent=object.rent %}
+                        {% if rent and rent.is_active %}
+                        <li class="list-group-item list-group-item-secondary">Tenancy
+                            {% if rent.is_overdue %}<span class="badge badge-danger">Rent overdue</span>
+                            {% elif rent.is_due_soon %}<span class="badge badge-warning">Rent due soon</span>
+                            {% else %}<span class="badge badge-success">Paid up</span>{% endif %}
+                        </li>
+                        <li class="list-group-item">Rent<span class="float-right">{{object.value.currency}} {{rent.amount}} every {{rent.term}}</span></li>
+                        <li class="list-group-item">Since<span class="float-right">{{rent.date}}</span></li>
+                        <li class="list-group-item">Next rent due
+                            <span class="float-right {% if rent.is_overdue %}text-danger font-weight-bold{% endif %}">{{rent.due_date}}</span></li>
+                        {% if gross_yield is not None %}
+                        <li class="list-group-item">Gross yield<span class="float-right">{{gross_yield}}% a year</span></li>
+                        {% endif %}
+                        {% elif rent %}
+                        <li class="list-group-item list-group-item-secondary">Tenancy <span class="badge badge-light">Ended</span></li>
+                        <li class="list-group-item">Last rent<span class="float-right">{{object.value.currency}} {{rent.amount}} every {{rent.term}}</span></li>
+                        {% else %}
+                        <li class="list-group-item list-group-item-secondary">Tenancy <span class="badge badge-light">Not let</span></li>
+                        {% endif %}
+                        {% endwith %}
+                        <li class="list-group-item">Rent collected {{year}}<span class="float-right">{{income_year.rent}}</span></li>
+                        <li class="list-group-item">Expenses {{year}}<span class="float-right">{{income_year.expenses}}</span></li>
+                        <li class="list-group-item font-weight-bold">Net income {{year}}<span class="float-right">{{income_year.net}}</span></li>
+                        <li class="list-group-item">Net income, all time<span class="float-right">{{income_all.net}}</span></li>
+                    </ul>
                 </div>
             </div>
+
+            <div class="my-3">
+                {% if object.is_active %}
+                <div class="mb-2">
+                    {% if object.rent and object.rent.is_active %}
+                    <a class="btn btn-dark" href="{% url 'networth-fixed-asset-rent-collect' object.pk %}">Collect Rent</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-rent-update' object.pk object.rent.pk %}">Edit Tenancy</a>
+                    <form class="d-inline" method="post" action="{% url 'networth-fixed-asset-rent-stop' object.pk %}"
+                          onsubmit="return confirm('End the tenancy of {{object.name|escapejs}}?');">
+                        {% csrf_token %}
+                        <button class="btn btn-outline-danger" type="submit">End Tenancy</button>
+                    </form>
+                    {% else %}
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-rent' object.pk %}">{% if object.rent %}New Tenancy{% else %}Let Out{% endif %}</a>
+                    {% if object.rent %}
+                    <form class="d-inline" method="post" action="{% url 'networth-fixed-asset-rent-restore' object.pk %}">
+                        {% csrf_token %}
+                        <button class="btn btn-outline-dark" type="submit">Resume Tenancy</button>
+                    </form>
+                    {% endif %}
+                    {% endif %}
+                </div>
+                <div>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-revalue' object.pk %}">Revalue</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-improve' object.pk %}">Improvement</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-expense' object.pk %}">Expense</a>
+                    <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-update' object.pk %}">Edit Details</a>
+                    <a class="btn btn-outline-danger" href="{% url 'networth-fixed-asset-sell' object.pk %}">Sell</a>
+                    <a class="btn btn-outline-dark float-right" href="{% url 'fixed-asset-list' %}">Back</a>
+                </div>
+                {% else %}
+                <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'fixed-asset-list' %}">Back</a>
+                {% endif %}
+            </div>
+
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Kind</th>
+                            <th>Description</th>
+                            <th class="text-right">Amount</th>
+                            <th class="text-right">Change in value</th>
+                            <th class="text-right">Value</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in ledger %}
+                        <tr>
+                            <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{row.entry.get_kind_display}}</td>
+                            <td>{{row.entry.description}}{% if row.entry.reversed_by %} <span class="badge badge-secondary">reversed</span>{% endif %}</td>
+                            <td class="text-right">{{row.entry.amount}}</td>
+                            <td class="text-right">{% if row.change.amount %}{{row.change}}{% endif %}</td>
+                            <td class="text-right">{{row.value}}</td>
+                            <td class="text-right">
+                                {% if reversible and row.entry.pk == reversible.pk %}
+                                <a class="small" href="{% url 'networth-fixed-asset-reverse' object.pk row.entry.pk %}">Reverse</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No transactions recorded.</p>
+            {% endif %}
         </div>
     </div>
 </div>

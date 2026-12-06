@@ -18,55 +18,140 @@
 </nav>
 
 <div class="container mt-5">
-    <div class="row mt-1">
+    <div class="row mt-1 align-items-center">
         <div class="col">
-            <h1 class="font-weight-lighter">Fixed Asset</h1>
+            <h1 class="font-weight-lighter">Fixed Assets</h1>
+        </div>
+        <div class="col-auto">
+            <a class="btn btn-outline-dark" href="{% url 'networth-fixed-asset-add' %}"><i class="fa fa-plus"></i> Add fixed asset</a>
         </div>
     </div>
+
+    {% if rent_due %}
+    <div class="alert alert-warning mt-2">
+        <strong>Rent to collect</strong>
+        <ul class="mb-0">
+            {% for fa in rent_due %}
+            <li>
+                <a href="{% url 'networth-fixed-asset-detail' fa.pk %}">{{fa.name}}</a>:
+                {{fa.value.currency}} {{fa.rent.amount}}
+                {% if fa.rent.is_overdue %}<span class="text-danger">overdue since {{fa.rent.due_date}}</span>
+                {% else %}due {{fa.rent.due_date}}{% endif %}
+                · <a href="{% url 'networth-fixed-asset-rent-collect' fa.pk %}">Collect</a>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <div class="row mb-3 mt-2">
+        {% if assets %}
+        <div class="col-lg-8 font-weight-lighter">
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th class="text-center">Acquired</th>
+                            <th class="text-right">Value</th>
+                            <th class="text-right">To USD</th>
+                            <th class="text-center">Tenancy</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for fa in assets %}
+                        <tr>
+                            <td>
+                                <a href="{% url 'networth-fixed-asset-detail' fa.pk %}">{{fa.name}}</a>
+                                <small class="text-muted">{{fa.host_country}}</small>
+                            </td>
+                            <td class="text-center">{{fa.date}}</td>
+                            <td class="text-right">{{fa.value}}</td>
+                            <td class="text-right">{{fa.to_usd}}</td>
+                            <td class="text-center">
+                                {% if fa.rent and fa.rent.is_active %}
+                                    {% if fa.rent.is_overdue %}<span class="badge badge-danger">Rent overdue</span>
+                                    {% elif fa.rent.is_due_soon %}<span class="badge badge-warning">Rent due soon</span>
+                                    {% else %}<span class="badge badge-success">Let</span>{% endif %}
+                                {% else %}
+                                    <span class="badge badge-light">Not let</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                        <tr>
+                            <td colspan="3">Total in USD</td>
+                            <td class="text-right">{{to_usd_total}}</td>
+                            <td></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="col-lg-4 font-weight-lighter">
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item list-group-item-primary text-center">Summary</li>
+                <li class="list-group-item">Assets <span class="float-right badge badge-info">{{assets|length}}</span></li>
+                <li class="list-group-item">Let out <span class="float-right badge badge-info">{{let_count}}</span></li>
+                {% for total in totals %}
+                <li class="list-group-item">{{total.currency}}<span class="float-right">{{total}}</span></li>
+                {% endfor %}
+            </ul>
+
+            {% if income %}
+            <h5 class="font-weight-lighter mt-4">Rental income {{year}}</h5>
+            <table class="table table-sm">
+                <thead>
+                    <tr><th></th><th class="text-right">Rent</th><th class="text-right">Expenses</th><th class="text-right">Net</th></tr>
+                </thead>
+                <tbody>
+                    {% for fa, inc in income %}
+                    <tr>
+                        <td>{{fa.name}}</td>
+                        <td class="text-right">{{inc.rent}}</td>
+                        <td class="text-right">{{inc.expenses}}</td>
+                        <td class="text-right">{{inc.net}}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+        </div>
+        {% else %}
+        <p class="font-italic ml-3">No fixed assets yet. Add one you bought from savings, or one you already own.</p>
+        {% endif %}
+    </div>
+
+    {% if sold %}
     <div class="row mb-3">
-        {% if fixed_asset %}
-        <div class="col-sm-8 font-weight-lighter">
-            <table class="table">
+        <div class="col-lg-8 font-weight-lighter">
+            <h4 class="font-weight-lighter">Sold</h4>
+            <table class="table table-sm">
                 <thead>
                     <tr>
                         <th>Name</th>
-                        <th class="text-center">Valuation Date</th>
-                        <th class="text-center">Value</th>
-                        <th class="text-center">To USD</th>
+                        <th class="text-center">Acquired</th>
+                        <th class="text-center">Sold</th>
+                        <th class="text-right">Price</th>
                     </tr>
-
                 </thead>
                 <tbody>
-                    {% for object in fixed_asset %}
+                    {% for fa in sold %}
+                    {% with sale=fa.sale_entry %}
                     <tr>
-                        <td><a href="{% url 'networth-fixed-asset-detail' object.pk %}">{{object.name}}</a></td>
-                        <td class="text-center">{{object.date}}</td>
-                        <td class="text-right">{{object.value}}</td>
-                        <td class="text-right">{{object.to_usd}}</td>
+                        <td><a href="{% url 'networth-fixed-asset-detail' fa.pk %}">{{fa.name}}</a></td>
+                        <td class="text-center">{{fa.date}}</td>
+                        <td class="text-center">{{sale.timestamp|date:"Y-m-d"|default:"—"}}</td>
+                        <td class="text-right">{% if sale %}{{sale.amount}}{% else %}—{% endif %}</td>
                     </tr>
+                    {% endwith %}
                     {% endfor %}
-                    <tr>
-                        <td colspan="3">Total in USD</td>
-                        <td class="text-right">{{to_usd_total}}</td>
-                    </tr>
                 </tbody>
             </table>
-            
         </div>
-
-        <div class="col-sm-4 font-weight-lighter">
-            <ul class="list-group list-group-flush">
-                {% for object in fixed_asset_total %}
-                <li class="list-group-item"> {{object.currency}}
-                    <span class="float-right">{{object}}</span>
-                </li>
-                {% endfor %}
-            </ul>
-        </div>
-        {% else %}
-        <p class="font-italic ml-2">No Fixed Asset available</p>
-        {% endif %}
     </div>
+    {% endif %}
 
 </div>
 
