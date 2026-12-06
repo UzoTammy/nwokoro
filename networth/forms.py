@@ -4,7 +4,8 @@ from django import forms
 from django.forms import ValidationError
 from django.utils import timezone
 from django.utils.safestring import mark_safe
-from .models import (Investment, Stock, Saving, Business, FixedAsset, RewardFund, BorrowedFund, InjectFund, Rent, InfoNote)
+from .models import (Investment, Stock, Saving, Business, BusinessTransaction, FixedAsset, RewardFund, BorrowedFund,
+                     InjectFund, Rent, InfoNote)
 from account.models import User
 from account.models import Preference
 from djmoney.forms.fields import MoneyField, Money
@@ -649,6 +650,38 @@ class BusinessDistributeForm(forms.Form):
 
     def clean_amount(self):
         return Money(self.cleaned_data['amount'], self.business.unit_cost.currency)
+
+
+class BusinessReverseForm(forms.Form):
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+    reason = forms.CharField(max_length=200, help_text='Why the entry is being undone.')
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Savings account it used')
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        self.entry = kwargs.pop('entry')
+        user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+
+        # Only older cash entries, made before they were linked to their savings entry,
+        # need the account chosen
+        if self.entry.kind in BusinessTransaction.MOVES_CASH and not self.entry.savings_entry_id:
+            qs = Saving.objects.filter(owner=user, value_currency=self.entry.amount.currency)
+            self.fields['savings_account'].queryset = qs
+            self.fields['savings_account'].initial = qs.first()
+        else:
+            del self.fields['savings_account']
+
+    def clean_timestamp(self):
+        timestamp = self.cleaned_data['timestamp']
+        if timestamp < self.entry.timestamp:
+            raise ValidationError(f'The reversal cannot be dated before the entry '
+                                  f'({timezone.localtime(self.entry.timestamp):%Y-%m-%d %H:%M}).')
+        return timestamp
 
 
 class ReCapitalizeForm(forms.Form):

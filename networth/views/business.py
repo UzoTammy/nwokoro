@@ -7,7 +7,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from ..locations import LocationChoicesMixin
 from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
                      BusinessInjectForm, BusinessRevalueForm, BusinessPlowBackForm, BusinessDistributeForm,
-                     ReCapitalizeForm)
+                     BusinessReverseForm, ReCapitalizeForm)
 from djmoney.money import Money
 
 from ..models import Saving, Business, FinancialData
@@ -119,6 +119,7 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
         business = self.object
         ledger = business.ledger()
         context['ledger'] = ledger
+        context['reversible'] = business.reversible_entry()
 
         # What the ledger says the capital should be vs. what it is (older entries may be
         # missing, or capital may have been edited directly in the past)
@@ -284,6 +285,56 @@ class BusinessDistributeView(LoginRequiredMixin, OpenBusinessMixin, FormView):
         business.distribute(data['amount'], data['savings_account'], data['timestamp'], data['description'])
         messages.success(self.request, f"{data['amount']} of profit from {business.name} paid into "
                                        f"{data['savings_account']}.")
+        return super().form_valid(form)
+
+
+class BusinessReverseView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    """Undo the business's latest entry with an equal and opposite one."""
+    template_name = 'networth/business_form.html'
+    form_class = BusinessReverseForm
+
+    def get(self, request, *args, **kwargs):
+        return self.refuse_if_not_latest() or super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self.refuse_if_not_latest() or super().post(request, *args, **kwargs)
+
+    def refuse_if_not_latest(self):
+        refused = self.refuse_if_closed()
+        if refused:
+            return refused
+        business = self.get_business()
+        self.entry = business.reversible_entry()
+        if self.entry is None or self.entry.pk != self.kwargs['entry_pk']:
+            messages.error(self.request, 'Only the latest entry can be reversed, and not funding or liquidation.')
+            return redirect('networth-business-detail', pk=business.pk)
+        return None
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['entry'] = self.entry
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        entry = self.entry
+        context['title'] = f'Reverse: {entry.get_kind_display()} of {entry.amount}'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        data = form.cleaned_data
+        try:
+            business.reverse_entry(self.entry, data['timestamp'], data['reason'], data.get('savings_account'))
+        except ValueError as error:          # e.g. the savings account can't cover it any more
+            form.add_error(None, str(error))
+            return self.form_invalid(form)
+        messages.success(self.request, f'{self.entry.get_kind_display()} of {self.entry.amount} reversed. '
+                                       f'Capital is now {business.capital()}.')
         return super().form_valid(form)
 
 

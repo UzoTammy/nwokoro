@@ -801,7 +801,8 @@ class AggregatedAsset:
         business_sum, earning_sum = Money(0.0, 'USD'), Money(0.0, 'USD')
 
         profits = BusinessTransaction.objects.filter(
-            user=self.owner, kind__in=[BusinessTransaction.PLOWBACK, BusinessTransaction.DIVIDEND])
+            user=self.owner, kind__in=[BusinessTransaction.PLOWBACK, BusinessTransaction.DIVIDEND],
+            reverses__isnull=True, reversed_by__isnull=True)   # a reversed entry and its reversal cancel out
         if self.year is not None:
             profits = profits.filter(timestamp__year=self.year)
         for entry in profits:

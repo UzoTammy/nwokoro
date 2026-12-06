@@ -117,6 +117,7 @@
                             <th class="text-right">Debit</th>
                             <th class="text-right">Credit</th>
                             <th class="text-right">Capital</th>
+                            <th></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -124,10 +125,15 @@
                         <tr>
                             <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
                             <td>{{row.entry.get_kind_display|default:"—"}}</td>
-                            <td>{{row.entry.description}}</td>
+                            <td>{{row.entry.description}}{% if row.entry.reversed_by %} <span class="badge badge-secondary">reversed</span>{% endif %}</td>
                             <td class="text-right">{% if row.entry.transaction_type == 'DR' %}{{row.entry.amount}}{% endif %}</td>
                             <td class="text-right">{% if row.entry.transaction_type == 'CR' %}{{row.entry.amount}}{% endif %}</td>
                             <td class="text-right">{{row.capital}}</td>
+                            <td class="text-right">
+                                {% if reversible and row.entry.pk == reversible.pk %}
+                                <a class="small" href="{% url 'networth-business-reverse' object.pk row.entry.pk %}">Reverse</a>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% endfor %}
                     </tbody>

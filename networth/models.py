@@ -624,7 +624,7 @@ class Business(models.Model):
 
         note = f' ({description})' if description else ''
         with db_transaction.atomic():
-            BusinessTransaction.objects.create(
+            entry = BusinessTransaction.objects.create(
                 user=self.owner,
                 business=self,
                 amount=amount,
@@ -633,7 +633,7 @@ class Business(models.Model):
                 transaction_type='DR',
                 kind=BusinessTransaction.DIVIDEND,
             )
-            SavingsTransaction.objects.create(
+            entry.savings_entry = SavingsTransaction.objects.create(
                 user=self.owner,
                 savings=savings_account,
                 amount=amount,
@@ -641,6 +641,7 @@ class Business(models.Model):
                 timestamp=timestamp,
                 transaction_type='CR'
             )
+            entry.save(update_fields=['savings_entry'])
             savings_account.value += amount
             savings_account.save()
 
@@ -717,7 +718,7 @@ class Business(models.Model):
             self.shares -= shares
             self.save()
 
-            BusinessTransaction.objects.create(
+            entry = BusinessTransaction.objects.create(
                 user=self.owner,
                 business=self,
                 amount=amount,
@@ -727,7 +728,7 @@ class Business(models.Model):
                 kind=BusinessTransaction.WITHDRAW,
             )
 
-            SavingsTransaction.objects.create(
+            entry.savings_entry = SavingsTransaction.objects.create(
                 user=self.owner,
                 savings=savings_account,
                 amount=amount,
@@ -735,6 +736,7 @@ class Business(models.Model):
                 timestamp=timestamp,
                 transaction_type='CR'
             )
+            entry.save(update_fields=['savings_entry'])
 
             savings_account.value += amount
             savings_account.save()
@@ -755,7 +757,7 @@ class Business(models.Model):
             self.shares += shares
             self.save()
 
-            BusinessTransaction.objects.create(
+            entry = BusinessTransaction.objects.create(
                 user=self.owner,
                 business=self,
                 amount=amount,
@@ -765,7 +767,7 @@ class Business(models.Model):
                 kind=BusinessTransaction.INJECT,
             )
 
-            SavingsTransaction.objects.create(
+            entry.savings_entry = SavingsTransaction.objects.create(
                 user=self.owner,
                 savings=savings_account,
                 amount=amount,
@@ -773,6 +775,7 @@ class Business(models.Model):
                 timestamp=timestamp,
                 transaction_type='DR'
             )
+            entry.save(update_fields=['savings_entry'])
 
             savings_account.value -= amount
             savings_account.save()
@@ -819,7 +822,7 @@ class Business(models.Model):
         capital after it. Liquidation takes capital to zero (its amount is the payout,
         including profit or loss); a profit distribution leaves capital alone."""
         rows, capital = [], Money(0, self.unit_cost.currency)
-        for entry in self.business_transactions.order_by('timestamp', 'pk'):
+        for entry in self.business_transactions.select_related('reversed_by').order_by('timestamp', 'pk'):
             if entry.kind == BusinessTransaction.LIQUIDATE:
                 change = -capital
             elif entry.kind == BusinessTransaction.DIVIDEND:
@@ -837,7 +840,8 @@ class Business(models.Model):
         same row carries on into the next; a liquidation closes the last one."""
         ledger = self.ledger()
         currency = self.unit_cost.currency
-        plow_backs = sum(1 for row in ledger if row['entry'].kind == BusinessTransaction.PLOWBACK)
+        plow_backs = sum(1 for row in ledger
+                         if row['entry'].kind == BusinessTransaction.PLOWBACK and not row['entry'].is_reversal_pair)
         period = BusinessPeriod(self, shift_years(self.date, -plow_backs), Money(0, currency))
         periods, capital = [], Money(0, currency)
         local = timezone.get_default_timezone()
@@ -846,6 +850,9 @@ class Business(models.Model):
             if period is None:
                 break
             entry, kind = row['entry'], row['entry'].kind
+            capital = row['capital']
+            if entry.is_reversal_pair:      # an entry and its reversal cancel out
+                continue
             if kind == BusinessTransaction.FUND:
                 period.funded += entry.amount
             elif kind == BusinessTransaction.INJECT:
@@ -860,7 +867,6 @@ class Business(models.Model):
                 period.kept += entry.amount
             elif kind == BusinessTransaction.LIQUIDATE:
                 period.exit_gain += entry.amount + row['change']   # payout - capital before it
-            capital = row['capital']
 
             if kind in (BusinessTransaction.PLOWBACK, BusinessTransaction.LIQUIDATE):
                 period.end = entry.timestamp.astimezone(local).date()
@@ -874,6 +880,77 @@ class Business(models.Model):
             period.closing = capital
             periods.append(period)
         return periods
+
+    def reversible_entry(self):
+        """The entry "Reverse last entry" would undo: the latest one that isn't part of a
+        reversal pair, if it's a kind that can be undone. Everything after it cancels out,
+        so nothing depends on it."""
+        if not self.is_active:
+            return None
+        latest = (self.business_transactions
+                  .filter(reverses__isnull=True, reversed_by__isnull=True)
+                  .order_by('-timestamp', '-pk').first())
+        return latest if latest and latest.kind in BusinessTransaction.REVERSIBLE else None
+
+    def reverse_entry(self, entry, timestamp, reason, savings_account=None):
+        """Undo `entry` with an equal and opposite one, putting back what it changed.
+        Entries that moved cash use the savings account they used (or, for older entries
+        without that link, `savings_account`). Returns the reversal entry."""
+        if entry.business_id != self.pk or entry != self.reversible_entry():
+            raise ValueError('Only the latest entry of an active business can be reversed')
+        if timestamp < entry.timestamp:
+            raise ValueError(f'The reversal cannot be dated before the entry ({entry.timestamp:%Y-%m-%d %H:%M})')
+        amount, kind = entry.amount, entry.kind
+
+        if kind in BusinessTransaction.MOVES_CASH:
+            if entry.savings_entry_id:
+                savings_account = entry.savings_entry.savings
+            if savings_account is None:
+                raise ValueError('Choose the savings account the entry used')
+            if savings_account.owner_id != self.owner_id or savings_account.value.currency != amount.currency:
+                raise ValueError(f'Use one of your own {amount.currency} savings accounts')
+            # Money that came out of savings goes back; money that went in comes out
+            savings_out = kind in (BusinessTransaction.WITHDRAW, BusinessTransaction.DIVIDEND)
+            if savings_out and savings_account.value < amount:
+                raise ValueError(f'Insufficient funds: {savings_account} has {savings_account.value}')
+
+        description = f'Reversal of: {entry.description} ({reason})'
+        with db_transaction.atomic():
+            if kind == BusinessTransaction.WITHDRAW:
+                self.shares += self.shares_for(amount)
+            elif kind == BusinessTransaction.INJECT:
+                self.shares -= self.shares_for(amount)
+            elif kind == BusinessTransaction.REVALUE:
+                change = amount if entry.transaction_type == 'CR' else -amount
+                self.unit_cost = self.unit_cost_for(self.capital() - change)
+            elif kind == BusinessTransaction.PLOWBACK:
+                self.unit_cost = self.unit_cost_for(self.capital() - amount)
+                self.date = shift_years(self.date, -1)
+            self.save()
+
+            reversal = BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=amount,
+                description=description,
+                timestamp=timestamp,
+                transaction_type='CR' if entry.transaction_type == 'DR' else 'DR',
+                kind=kind,
+                reverses=entry,
+            )
+            if kind in BusinessTransaction.MOVES_CASH:
+                reversal.savings_entry = SavingsTransaction.objects.create(
+                    user=self.owner,
+                    savings=savings_account,
+                    amount=amount,
+                    description=description,
+                    timestamp=timestamp,
+                    transaction_type='DR' if savings_out else 'CR',
+                )
+                reversal.save(update_fields=['savings_entry'])
+                savings_account.value += -amount if savings_out else amount
+                savings_account.save()
+        return reversal
 
     def year_chain(self):
         """Every row of this business, first year to last, following the re-capitalization links."""
@@ -1182,6 +1259,21 @@ class BusinessTransaction(models.Model):
     timestamp = models.DateTimeField(default=timezone.now)
     transaction_type = models.CharField(max_length=2) # DR or CR
     kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    # The savings entry on the other side, for entries that move cash (set from #39 on)
+    savings_entry = models.OneToOneField('SavingsTransaction', null=True, blank=True,
+                                         on_delete=models.SET_NULL, related_name='business_entry')
+    # Set on a reversal: the entry it undoes (each entry can be reversed once)
+    reverses = models.OneToOneField('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='reversed_by')
+
+    # Kinds that "Reverse last entry" can undo, and those that also move cash
+    REVERSIBLE = (WITHDRAW, INJECT, REVALUE, PLOWBACK, DIVIDEND)
+    MOVES_CASH = (WITHDRAW, INJECT, DIVIDEND)
+
+    @property
+    def is_reversal_pair(self):
+        """A reversal, or an entry that has been reversed: together they cancel out."""
+        return self.reverses_id is not None or hasattr(self, 'reversed_by')
 
     def __str__(self):
         return f"{self.user.username}:{self.amount}>>{self.transaction_type}"

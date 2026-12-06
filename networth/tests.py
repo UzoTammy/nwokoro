@@ -946,3 +946,131 @@ class BusinessPerformanceTest(TestCase):
         self.assertContains(page, 'Performance')
         self.assertContains(page, '0.0%')
         self.assertNotContains(page, 'All years')         # only one year so far
+
+
+class BusinessReverseTest(TestCase):
+    """Undoing the latest entry with an equal and opposite one (#39)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = self.saving.create_business(name='Biz', shares=12, unit_cost=Money(100, 'CAD'),
+                                                    date=datetime.date(2025, 1, 1))     # savings now 3800
+        self.client.force_login(self.owner)
+
+    @staticmethod
+    def at(month, day):
+        return timezone.make_aware(datetime.datetime(2025, month, day, 12))
+
+    def reverse_url(self, entry):
+        return reverse('networth-business-reverse', args=[self.business.pk, entry.pk])
+
+    def reverse_latest(self, **extra):
+        entry = self.business.reversible_entry()
+        data = {'timestamp': '2025-12-31T18:00', 'reason': 'Entered by mistake'}
+        data.update(extra)
+        return entry, self.client.post(self.reverse_url(entry), data)
+
+    def refresh(self):
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+
+    def assert_ledger_matches_capital(self):
+        self.assertEqual(self.business.ledger()[-1]['capital'], self.business.capital())
+
+    def test_reversing_a_withdrawal_puts_shares_and_savings_back(self):
+        self.business.withdraw(Money(300, 'CAD'), self.saving, self.at(3, 1))
+        entry, response = self.reverse_latest()
+        self.assertRedirects(response, reverse('networth-business-detail', args=[self.business.pk]))
+        self.refresh()
+        self.assertEqual((self.business.shares, self.saving.value), (12, Money(3800, 'CAD')))
+        reversal = entry.reversed_by
+        self.assertEqual((reversal.kind, reversal.transaction_type, reversal.amount),
+                         (BusinessTransaction.WITHDRAW, 'CR', Money(300, 'CAD')))
+        self.assertEqual(reversal.savings_entry.transaction_type, 'DR')
+        self.assertIn('Entered by mistake', reversal.description)
+        self.assert_ledger_matches_capital()
+        self.assertContains(self.client.get(reverse('networth-business-detail', args=[self.business.pk])), 'reversed')
+
+    def test_reversing_an_injection(self):
+        self.business.inject(Money(300, 'CAD'), self.saving, self.at(3, 1))
+        self.reverse_latest()
+        self.refresh()
+        self.assertEqual((self.business.shares, self.saving.value), (12, Money(3800, 'CAD')))
+        self.assert_ledger_matches_capital()
+
+    def test_reversing_a_revaluation(self):
+        self.business.revalue(Money(900, 'CAD'), self.at(3, 1), 'Write-off')
+        self.reverse_latest()
+        self.refresh()
+        self.assertEqual(self.business.unit_cost, Money(100, 'CAD'))
+        self.assert_ledger_matches_capital()
+
+    def test_reversing_a_plow_back_restores_year_and_earnings(self):
+        self.business.plow_back(Money(240, 'CAD'), self.at(12, 31))
+        self.reverse_latest()
+        self.refresh()
+        self.assertEqual((self.business.unit_cost, self.business.date), (Money(100, 'CAD'), datetime.date(2025, 1, 1)))
+        [period] = self.business.periods()
+        self.assertEqual((period.start, period.end, period.earnings), (datetime.date(2025, 1, 1), None, Money(0, 'CAD')))
+        self.assertEqual(AggregatedAsset(self.owner, 2025).business()[1], Money(0, 'USD'))
+        self.assert_ledger_matches_capital()
+
+    def test_reversing_a_distribution(self):
+        self.business.distribute(Money(500, 'CAD'), self.saving, self.at(6, 1))
+        self.reverse_latest()
+        self.refresh()
+        self.assertEqual(self.saving.value, Money(3800, 'CAD'))
+        self.assertEqual(AggregatedAsset(self.owner, 2025).business()[1], Money(0, 'USD'))
+
+    def test_cannot_take_back_more_than_the_account_has(self):
+        self.business.distribute(Money(500, 'CAD'), self.saving, self.at(6, 1))
+        Saving.objects.filter(pk=self.saving.pk).update(value=Money(100, 'CAD'))   # spent since
+        entry, response = self.reverse_latest()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Insufficient', str(response.context['form'].non_field_errors()))
+        self.assertFalse(BusinessTransaction.objects.filter(reverses=entry).exists())
+
+    def test_only_the_latest_unreversed_entry(self):
+        fund = self.business.business_transactions.get()
+        self.assertIsNone(self.business.reversible_entry())                     # funding can't be undone
+        self.assertRedirects(self.client.get(self.reverse_url(fund)),
+                             reverse('networth-business-detail', args=[self.business.pk]))
+
+        self.business.inject(Money(100, 'CAD'), self.saving, self.at(2, 1))
+        first = self.business.business_transactions.latest('pk')
+        self.business.withdraw(Money(200, 'CAD'), self.saving, self.at(3, 1))
+        second = self.business.business_transactions.latest('pk')
+        self.assertEqual(self.client.get(self.reverse_url(first)).status_code, 302)   # not the latest
+        self.reverse_latest()
+        self.assertEqual(self.business.reversible_entry(), first)              # earlier one is next
+        self.reverse_latest()
+        self.refresh()
+        self.assertEqual((self.business.shares, self.saving.value), (12, Money(3800, 'CAD')))
+        self.assertIsNone(self.business.reversible_entry())
+        self.assertTrue(hasattr(second, 'reversed_by'))
+
+    def test_older_cash_entry_asks_for_the_account(self):
+        self.business.withdraw(Money(300, 'CAD'), self.saving, self.at(3, 1))
+        entry = self.business.reversible_entry()
+        BusinessTransaction.objects.filter(pk=entry.pk).update(savings_entry=None)   # as before the link existed
+        form = self.client.get(self.reverse_url(entry)).context['form']
+        self.assertIn('savings_account', form.fields)
+        self.reverse_latest(savings_account=self.saving.pk)
+        self.refresh()
+        self.assertEqual(self.saving.value, Money(3800, 'CAD'))
+
+    def test_reversal_cannot_be_dated_before_the_entry(self):
+        self.business.withdraw(Money(300, 'CAD'), self.saving, self.at(3, 1))
+        _, response = self.reverse_latest(timestamp='2025-02-01T12:00')
+        self.assertIn('timestamp', response.context['form'].errors)
+
+    def test_closed_business_is_refused(self):
+        self.business.revalue(Money(900, 'CAD'), self.at(3, 1), 'Write-off')
+        entry = self.business.business_transactions.latest('pk')
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(0, 'CAD'),
+                                timestamp=self.at(12, 31))
+        self.assertRedirects(self.client.get(self.reverse_url(entry)),
+                             reverse('networth-business-detail', args=[self.business.pk]))
