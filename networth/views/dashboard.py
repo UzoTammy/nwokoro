@@ -188,49 +188,6 @@ class NetworthHomeView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         return context
 
 
-class NetworthHistoryView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
-    template_name = 'networth/networth_history.html'
-
-    def test_func(self):
-        return self.request.user.is_staff
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-
-        records = FinancialData.objects.filter(owner=self.request.user).filter(
-            date__date__gte=datetime.date(2025, 1, 29)
-        ).order_by('date')
-        if not records.exists():
-            context['no_data'] = True
-            return context
-
-        dates = [r.date.strftime('%d %b %Y') for r in records]
-        worths = [float(r.worth.amount) for r in records]
-        context['chart_data'] = {'dates': dates, 'worths': worths}
-
-        latest = records.latest('date')
-        earliest = records.earliest('date')
-        peak = max(records, key=lambda r: r.worth.amount)
-
-        context['latest'] = latest
-        context['earliest'] = earliest
-        context['peak'] = peak
-        context['record_count'] = records.count()
-        context['growth'] = latest.worth - earliest.worth
-
-        seen = set()
-        quarterly = []
-        for r in records.order_by('-date'):
-            q_num = (r.date.month - 1) // 3 + 1
-            key = (r.date.year, q_num)
-            if key not in seen:
-                seen.add(key)
-                quarterly.append({'record': r, 'label': f'Q{q_num} {r.date.year}'})
-        context['quarterly_records'] = quarterly
-
-        return context
-
-
 class DashboardView(LoginRequiredMixin, TemplateView):
     template_name = 'networth/dashboard.html'
 

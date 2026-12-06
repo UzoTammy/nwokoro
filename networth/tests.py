@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, InjectFund, Investment, InvestmentTransaction, Rent, RewardFund, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FinancialData, FixedAsset, FixedAssetTransaction, InjectFund, Investment, InvestmentTransaction, Rent, RewardFund, Saving,
                      SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -2175,3 +2175,53 @@ class InstitutionReportTest(SavingsTestBase):
         self.assertEqual(self.context['largest']['name'], 'Scotia')
         self.assertEqual(sum(i['usd'] for i in institutions), self.context['total'])
         self.assertAlmostEqual(float(sum(i['share'] for i in institutions)), 100, delta=0.3)
+
+
+class NetworthHistoryTest(TestCase):
+    """Net worth history: cards, chart range, years and quarters from the daily records."""
+
+    def setUp(self):
+        self.owner = make_user()
+        self.client.force_login(self.owner)
+        self.url = reverse('networth-history')
+
+    def record(self, day, worth, user=None):
+        fd = FinancialData.objects.create(
+            owner=user or self.owner, worth=Money(worth, 'USD'), savings=Money(worth, 'USD'),
+            investment=Money(0, 'USD'), stock=Money(0, 'USD'), business=Money(0, 'USD'),
+            fixed_asset=Money(0, 'USD'), liability=Money(0, 'USD'), roi=Money(0, 'USD'),
+            daily_roi=Money(0, 'USD'), present_roi=Money(0, 'USD'))
+        FinancialData.objects.filter(pk=fd.pk).update(date=timezone.make_aware(datetime.datetime.combine(day, datetime.time(12))))
+        return fd
+
+    def test_no_records(self):
+        self.assertTrue(self.client.get(self.url).context['no_data'])
+
+    def test_cards_years_and_quarters(self):
+        today = timezone.localdate()
+        last_year = today.year - 1
+        self.record(datetime.date(2024, 6, 1), 1)        # before the history starts
+        self.record(datetime.date(last_year, 2, 1), 1000)
+        self.record(datetime.date(last_year, 11, 1), 1500)
+        self.record(datetime.date(today.year, 1, 2), 1200)
+        self.record(today, 1100)
+        self.record(today, 99999, user=make_user('other@example.com'))
+        context = self.client.get(self.url).context
+        self.assertEqual(context['latest'].worth, Money(1100, 'USD'))
+        self.assertEqual(context['peak'].worth, Money(1500, 'USD'))
+        self.assertEqual(context['below_peak'], Money(-400, 'USD'))
+        self.assertEqual(context['period']['change'], Money(100, 'USD'))
+        self.assertEqual(context['period']['pct'], Decimal('10.0'))
+        years = {y['year']: y for y in context['by_year']}
+        self.assertEqual(sorted(years), [last_year, today.year])
+        self.assertEqual(years[last_year]['change'], Money(500, 'USD'))
+        self.assertEqual(years[today.year]['change'], Money(-100, 'USD'))
+        self.assertTrue(years[today.year]['partial'])
+        self.assertEqual(context['by_quarter'][-1]['label'], f'Q1 {last_year}')
+        self.assertEqual(context['record_count'], 4)
+
+        ytd = self.client.get(self.url + '?range=ytd').context
+        self.assertEqual(ytd['chart_data']['worths'], [1200.0, 1100.0])
+        self.assertEqual(ytd['period']['change'], Money(-100, 'USD'))
+        self.assertEqual(ytd['low'].worth, Money(1100, 'USD'))
+        self.assertEqual(self.client.get(self.url + '?range=bogus').context['chosen'], 'all')
