@@ -347,3 +347,80 @@ class BusinessTransactionKindTest(TestCase):
             'Liquidation of Biz': 'LIQUIDATE', 'Plow back profit for 2024 applied': 'PLOWBACK',
             'Funds from Owner Bank': 'FUND', 'Recapitalization of Biz': 'FUND',
         })
+
+
+class BusinessWithdrawTest(TestCase):
+    """Taking part of a business's capital out into savings (#31)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.url = reverse('networth-business-withdraw', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def withdraw(self, amount, savings=None):
+        return self.client.post(self.url, {'amount': amount, 'savings_account': (savings or self.saving).pk,
+                                           'timestamp': '2026-12-01T09:00', 'description': 'School fees'})
+
+    def amount_errors(self, response):
+        self.assertEqual(response.status_code, 200)
+        return ' '.join(response.context['form'].errors.get('amount', []))
+
+    def test_withdrawal_moves_capital_into_savings(self):
+        before = networth_by_currency('CAD', self.owner)
+        response = self.withdraw('300')
+        self.assertRedirects(response, reverse('networth-business-detail', args=[self.business.pk]))
+
+        self.business.refresh_from_db()
+        self.saving.refresh_from_db()
+        self.assertEqual(self.business.shares, 7)                    # unit cost unchanged
+        self.assertEqual(self.business.unit_cost, Money(100, 'CAD'))
+        self.assertEqual(self.saving.value, Money(5300, 'CAD'))
+        self.assertEqual(networth_by_currency('CAD', self.owner), before)
+        self.assertTrue(self.business.is_active)
+
+        entry = self.business.business_transactions.get()
+        self.assertEqual((entry.kind, entry.transaction_type, entry.amount),
+                         (BusinessTransaction.WITHDRAW, 'DR', Money(300, 'CAD')))
+        self.assertIn('School fees', entry.description)
+        self.assertTrue(SavingsTransaction.objects.filter(savings=self.saving, transaction_type='CR',
+                                                          amount=Money(300, 'CAD')).exists())
+
+    def test_amount_must_be_whole_shares_and_suggests_valid_amounts(self):
+        errors = self.amount_errors(self.withdraw('250'))
+        self.assertIn('CA$200.00', errors)
+        self.assertIn('CA$300.00', errors)
+        self.assertEqual(self.business.business_transactions.count(), 0)
+
+    def test_all_or_more_than_the_capital_points_to_liquidation(self):
+        for amount in ('1000', '1500'):
+            with self.subTest(amount=amount):
+                self.assertIn('liquidate', self.amount_errors(self.withdraw(amount)))
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.shares, 10)
+
+    def test_closed_business_cannot_be_withdrawn_from(self):
+        self.business.is_active = False
+        self.business.save()
+        detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.assertRedirects(self.client.get(self.url), detail)
+        self.assertRedirects(self.withdraw('300'), detail)
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(5000, 'CAD'))
+
+    def test_only_own_accounts_in_the_business_currency(self):
+        other_user_saving = Saving.objects.create(owner=make_user('other@example.com'), holder='Other Bank',
+                                                  host_country='CA', value=Money(10, 'CAD'))
+        naira = Saving.objects.create(owner=self.owner, holder='Naira Bank', host_country='NG',
+                                      value=Money(10, 'NGN'))
+        form = self.client.get(self.url).context['form']
+        self.assertQuerySetEqual(form.fields['savings_account'].queryset, [self.saving])
+        for account in (other_user_saving, naira):
+            response = self.withdraw('300', account)
+            self.assertIn('savings_account', response.context['form'].errors)
+        with self.assertRaises(ValueError):
+            self.business.withdraw(Money(300, 'CAD'), other_user_saving, timezone.now())

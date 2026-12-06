@@ -600,6 +600,55 @@ class Business(models.Model):
         return amount
 
         
+    def shares_for(self, amount: Money) -> int:
+        """Number of whole shares worth `amount` at the current unit cost. Capital only
+        moves in whole shares, so the business ledger, the savings movement and the
+        change in capital always agree to the cent."""
+        if amount.currency != self.unit_cost.currency:
+            raise ValueError(f'Amount must be in {self.unit_cost.currency}')
+        shares, remainder = divmod(amount.amount, self.unit_cost.amount)
+        if remainder or shares <= 0:
+            raise ValueError(f'Amount must be a whole multiple of the unit cost ({self.unit_cost})')
+        return int(shares)
+
+    def withdraw(self, amount: Money, savings_account, timestamp, description=''):
+        """Take capital out of the business into a savings account. Shares go down;
+        the unit cost stays the same."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has been liquidated')
+        shares = self.shares_for(amount)
+        if shares >= self.shares:
+            raise ValueError('Withdrawing all the capital is a liquidation')
+        if savings_account.owner_id != self.owner_id or savings_account.value.currency != amount.currency:
+            raise ValueError(f'Pay into one of your own {amount.currency} savings accounts')
+
+        note = f' ({description})' if description else ''
+        with db_transaction.atomic():
+            self.shares -= shares
+            self.save()
+
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=amount,
+                description=f'Capital withdrawal from {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='DR',
+                kind=BusinessTransaction.WITHDRAW,
+            )
+
+            SavingsTransaction.objects.create(
+                user=self.owner,
+                savings=savings_account,
+                amount=amount,
+                description=f'Capital withdrawal from {self.name}{note}',
+                timestamp=timestamp,
+                transaction_type='CR'
+            )
+
+            savings_account.value += amount
+            savings_account.save()
+
     def re_capitalize(self, **form_data):
         """
             Creates a new business from this business using the capital from 

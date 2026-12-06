@@ -469,6 +469,49 @@ class BusinessLiquidateForm(forms.Form):
         cleaned_data['value'] = Money(value, self.currency)
         return cleaned_data
 
+class BusinessWithdrawForm(forms.Form):
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
+                                widget=forms.NumberInput())
+    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), label='Pay into')
+    timestamp = forms.DateTimeField(
+        label='Date',
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+        initial=timezone.now
+    )
+    description = forms.CharField(max_length=200, required=False)
+
+    def __init__(self, *args, **kwargs):
+        self.business = kwargs.pop('business')
+        user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+
+        unit_cost = self.business.unit_cost
+        qs = Saving.objects.filter(owner=user, value_currency=unit_cost.currency)
+        self.fields['savings_account'].queryset = qs
+        self.fields['savings_account'].initial = qs.first()
+        self.fields['amount'].help_text = (
+            f'In {unit_cost.currency}, a whole multiple of the unit cost ({unit_cost}). '
+            f'Capital is {self.business.capital()}.')
+
+    def clean_amount(self):
+        amount = Money(self.cleaned_data['amount'], self.business.unit_cost.currency)
+        unit_cost = self.business.unit_cost
+        capital = self.business.capital()
+
+        if amount >= capital:
+            raise ValidationError(
+                f'That is all of the capital ({capital}). To take everything out, liquidate the business.')
+
+        shares, remainder = divmod(amount.amount, unit_cost.amount)
+        if remainder:
+            lower, upper = unit_cost * shares, unit_cost * (shares + 1)
+            options = [str(m) for m in (lower, upper) if Decimal('0') < m.amount < capital.amount]
+            raise ValidationError(
+                f'Capital moves in whole shares of {unit_cost}, so the amount must be a multiple of it. '
+                f"Try {' or '.join(options)}.")
+        return amount
+
+
 class ReCapitalizeForm(forms.Form):
     savings = forms.ModelChoiceField(queryset=Saving.objects.none(), label='From')
     capital = forms.DecimalField(max_digits=12, decimal_places=2, widget=forms.NumberInput(), min_value=0.0)

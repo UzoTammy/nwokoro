@@ -5,7 +5,8 @@ from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from ..locations import LocationChoicesMixin
-from ..forms import BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, ReCapitalizeForm
+from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
+                     ReCapitalizeForm)
 from ..models import Saving, Business, FinancialData
 from ..tools import get_assets_liabilities, get_value
 
@@ -24,6 +25,24 @@ class OwnedBusinessMixin:
         kwargs['business'] = self.get_business()
         kwargs['user'] = self.request.user
         return kwargs
+
+
+class OpenBusinessMixin(OwnedBusinessMixin):
+    """For actions that change a business: a liquidated business is closed, so its page
+    sends you back to the business with an error."""
+
+    def get(self, request, *args, **kwargs):
+        return self.refuse_if_closed() or super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self.refuse_if_closed() or super().post(request, *args, **kwargs)
+
+    def refuse_if_closed(self):
+        business = self.get_business()
+        if not business.is_active:
+            messages.error(self.request, f'{business.name} has already been liquidated.')
+            return redirect('networth-business-detail', pk=business.pk)
+        return None
 
 
 class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
@@ -109,30 +128,39 @@ class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
         return super().form_valid(form)
 
 
-class BusinessLiquidateView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
+class BusinessLiquidateView(LoginRequiredMixin, OpenBusinessMixin, FormView):
     template_name = 'networth/liquidate_form.html'
     form_class = BusinessLiquidateForm
 
     success_url = reverse_lazy('business-list')
-
-    def get(self, request, *args, **kwargs):
-        return self.refuse_if_closed() or super().get(request, *args, **kwargs)
-
-    def post(self, request, *args, **kwargs):
-        return self.refuse_if_closed() or super().post(request, *args, **kwargs)
-
-    def refuse_if_closed(self):
-        business = self.get_business()
-        if not business.is_active:
-            messages.error(self.request, f'{business.name} has already been liquidated.')
-            return redirect('networth-business-detail', pk=business.pk)
-        return None
 
     def form_valid(self, form):
         business = self.get_business()
         amount = business.liquidate(**form.cleaned_data)
         messages.success(self.request,
                          f"{business.name} liquidated: {amount} paid into {form.cleaned_data['savings_account']}.")
+        return super().form_valid(form)
+
+
+class BusinessWithdrawView(LoginRequiredMixin, OpenBusinessMixin, FormView):
+    template_name = 'networth/business_form.html'
+    form_class = BusinessWithdrawForm
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Withdraw Capital'
+        context['business'] = self.get_business()
+        return context
+
+    def get_success_url(self):
+        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+
+    def form_valid(self, form):
+        business = self.get_business()
+        data = form.cleaned_data
+        business.withdraw(data['amount'], data['savings_account'], data['timestamp'], data['description'])
+        messages.success(self.request, f"{data['amount']} withdrawn from {business.name} into "
+                                       f"{data['savings_account']}. Capital is now {business.capital()}.")
         return super().form_valid(form)
 
 

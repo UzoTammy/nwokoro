@@ -7,7 +7,7 @@ from .views import (
     InvestmentRolloverView, InvestmentUpdateView,
     InvestmentTerminationView, StockListView,StockCreateView, StockDetailView, StockUpdateView,
     SavingListView, SavingCreateView, SavingDetailView, SavingUpdateView, SavingsConversionView,
-    BusinessListView, BusinessCreateView, BusinessDetailView, BusinessUpdateView, BusinessLiquidateView, BusinessReCapitalizeView,
+    BusinessListView, BusinessCreateView, BusinessDetailView, BusinessUpdateView, BusinessLiquidateView, BusinessWithdrawView, BusinessReCapitalizeView,
     FixedAssetListView, FixedAssetCreateView, FixedAssetDetailView, FixedAssetUpdateView,FixedAssetRentView,
     FixedAssetCollectRentView, FixedAssetStopRentView, FixedAssetRestoreRentView, FixedAssetUpdateRentView,
     ExternalFundHome, RewardFundView, RewardFundListView, InjectFundView, BorrowedFundView, SavingsCounterTransferView, InstitutionReportView,
@@ -66,6 +66,8 @@ urlpatterns = [
      #     name='networth-business-plow-back'),
      path('business/<int:pk>/liquate/', BusinessLiquidateView.as_view(),
          name='networth-business-liquidate'),
+     path('business/<int:pk>/withdraw/', BusinessWithdrawView.as_view(),
+         name='networth-business-withdraw'),
      path('business/<int:pk>/re-capitalize/', BusinessReCapitalizeView.as_view(),
          name='networth-business-re-capitalize'),
      
