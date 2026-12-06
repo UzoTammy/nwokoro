@@ -520,3 +520,76 @@ class BusinessReCapitalizeTest(TestCase):
         link(apps, None)
         later.refresh_from_db()
         self.assertEqual(later.previous, self.business)
+
+
+class BusinessHistoryTest(TestCase):
+    """The business page shows its transactions and only the actions that apply (#33)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.saving.create_business(name='Biz', shares=10, unit_cost=Money(100, 'CAD'),
+                                    date=timezone.make_aware(datetime.datetime(2025, 1, 1)))
+        self.business = Business.objects.get(owner=self.owner)
+        self.client.force_login(self.owner)
+
+    def detail(self, business=None):
+        return self.client.get(reverse('networth-business-detail', args=[(business or self.business).pk]))
+
+    def links(self, response, *names):
+        page = response.content.decode()
+        return {name: reverse(name, args=[self.business.pk]) in page for name in names}
+
+    def test_ledger_tracks_capital_through_withdrawal_and_liquidation(self):
+        self.business.withdraw(Money(300, 'CAD'), self.saving, timezone.make_aware(datetime.datetime(2025, 3, 1)))
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(50, 'CAD'),
+                                timestamp=timezone.make_aware(datetime.datetime(2025, 12, 31)))
+        rows = self.business.ledger()
+        self.assertEqual([r['entry'].kind for r in rows], ['FUND', 'WITHDRAW', 'LIQUIDATE'])
+        self.assertEqual([r['capital'] for r in rows],
+                         [Money(1000, 'CAD'), Money(700, 'CAD'), Money(0, 'CAD')])
+
+        response = self.detail()
+        self.assertContains(response, 'Capital withdrawal')
+        self.assertContains(response, 'CA$750.00')                  # liquidation payout: 700 + 50 profit
+        self.assertNotContains(response, 'differs from the transactions')
+
+    def test_active_business_offers_withdraw_and_liquidate_only(self):
+        self.assertEqual(self.links(self.detail(), 'networth-business-withdraw', 'networth-business-liquidate',
+                                    'networth-business-re-capitalize'),
+                         {'networth-business-withdraw': True, 'networth-business-liquidate': True,
+                          'networth-business-re-capitalize': False})
+
+    def test_liquidated_business_offers_recapitalize_then_links_the_next_year(self):
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(0, 'CAD'),
+                                timestamp=timezone.make_aware(datetime.datetime(2025, 12, 31)))
+        response = self.detail()
+        self.assertContains(response, 'Closed')
+        self.assertEqual(self.links(response, 'networth-business-withdraw', 'networth-business-liquidate',
+                                    'networth-business-re-capitalize'),
+                         {'networth-business-withdraw': False, 'networth-business-liquidate': False,
+                          'networth-business-re-capitalize': True})
+
+        self.saving.refresh_from_db()
+        new = self.business.re_capitalize(self.saving, Money(500, 'CAD'), datetime.date(2026, 1, 1))
+        response = self.detail()
+        self.assertFalse(self.links(response, 'networth-business-re-capitalize')['networth-business-re-capitalize'])
+        self.assertContains(response, reverse('networth-business-detail', args=[new.pk]))   # next year
+        self.assertContains(self.detail(new), reverse('networth-business-detail', args=[self.business.pk]))
+
+    def test_capital_not_explained_by_the_ledger_is_flagged(self):
+        Business.objects.filter(pk=self.business.pk).update(shares=12)   # changed without an entry
+        self.assertContains(self.detail(), 'differs from the')
+        self.assertContains(self.detail(), 'transactions by CA$200.00')
+        Business.objects.filter(pk=self.business.pk).update(shares=9)    # less than the ledger shows
+        self.assertContains(self.detail(), 'transactions by CA$100.00')
+
+    def test_business_list_shows_closed_businesses(self):
+        self.business.liquidate(savings_account=self.saving, return_type='P', value=Money(0, 'CAD'),
+                                timestamp=timezone.make_aware(datetime.datetime(2025, 12, 31)))
+        response = self.client.get(reverse('business-list'))
+        self.assertContains(response, 'Closed')
+        self.assertContains(response, reverse('networth-business-detail', args=[self.business.pk]))
+        self.assertContains(response, '2025-12-31')

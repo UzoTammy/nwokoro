@@ -652,6 +652,27 @@ class Business(models.Model):
             savings_account.value += amount
             savings_account.save()
 
+    def ledger(self):
+        """The business's entries, oldest first, each with its effect on capital and the
+        capital after it. Liquidation takes capital to zero (its amount is the payout,
+        including profit or loss); a profit distribution leaves capital alone."""
+        rows, capital = [], Money(0, self.unit_cost.currency)
+        for entry in self.business_transactions.order_by('timestamp', 'pk'):
+            if entry.kind == BusinessTransaction.LIQUIDATE:
+                change = -capital
+            elif entry.kind == BusinessTransaction.DIVIDEND:
+                change = Money(0, capital.currency)
+            elif entry.transaction_type == 'CR':
+                change = entry.amount
+            else:
+                change = -entry.amount
+            capital += change
+            rows.append({'entry': entry, 'change': change, 'capital': capital})
+        return rows
+
+    def liquidation_entry(self):
+        return self.business_transactions.filter(kind=BusinessTransaction.LIQUIDATE).order_by('timestamp').first()
+
     def next_year_start(self):
         """Start date of the next financial year: one year on, or 28 Feb for a 29 Feb start."""
         try:

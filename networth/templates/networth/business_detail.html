@@ -1,11 +1,14 @@
 {% extends 'core/base.html' %}
-{% load custom_tag %}
 
 {% block content %}
-<div class="container">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-8">
-            <h3>{{object}}</h3>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>
+                {{object}}
+                {% if object.is_active %}<span class="badge badge-success">Active</span>
+                {% else %}<span class="badge badge-secondary">Closed</span>{% endif %}
+            </h3>
             <ul class="list-group list-group-flush">
                 <li class="list-group-item">Business Name<span class="float-right">{{object.name}}</span></li>
                 <li class="list-group-item">Capital<span class="float-right">{{object.capital}}</span></li>
@@ -13,18 +16,72 @@
                 <li class="list-group-item">Unit Cost<span class="float-right">{{object.unit_cost}}</span></li>
                 <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
                 <li class="list-group-item">Start Date<span class="float-right">{{object.date}}</span></li>
-                <hr>
-              </ul>
-            <div class="row">
+                {% if object.description %}
+                <li class="list-group-item">Description<span class="float-right">{{object.description}}</span></li>
+                {% endif %}
+                {% if object.previous %}
+                <li class="list-group-item">Previous year
+                    <a class="float-right" href="{% url 'networth-business-detail' object.previous.pk %}">Started {{object.previous.date}}</a>
+                </li>
+                {% endif %}
+                {% if next_year %}
+                <li class="list-group-item">Next year
+                    <a class="float-right" href="{% url 'networth-business-detail' next_year.pk %}">Started {{next_year.date}}</a>
+                </li>
+                {% endif %}
+            </ul>
+
+            <div class="row my-3">
                 <div class="col">
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-update' object.pk %}">Update</a>
+                    {% if object.is_active %}
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-withdraw' object.pk %}">Withdraw</a>
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-liquidate' object.pk %}">Liquidate</a>
+                    {% endif %}
+                    {% if can_recapitalize %}
                     <a class="btn btn-outline-dark" href="{% url 'networth-business-re-capitalize' object.pk %}">Re-Capitalize</a>
-                    
-                    <a class="btn btn-outline-dark float-right" href="{% url 'networth-home'  %}">Back</a>
+                    {% endif %}
+                    <a class="btn btn-outline-dark float-right" href="{% url 'business-list' %}">Back</a>
                 </div>
             </div>
+
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Kind</th>
+                            <th>Description</th>
+                            <th class="text-right">Debit</th>
+                            <th class="text-right">Credit</th>
+                            <th class="text-right">Capital</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in ledger %}
+                        <tr>
+                            <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{row.entry.get_kind_display|default:"—"}}</td>
+                            <td>{{row.entry.description}}</td>
+                            <td class="text-right">{% if row.entry.transaction_type == 'DR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right">{% if row.entry.transaction_type == 'CR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right">{{row.capital}}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No transactions recorded.</p>
+            {% endif %}
+            {% if unaccounted.amount %}
+            <p class="small text-muted">
+                The {% if object.is_active %}current{% else %}closing{% endif %} capital differs from the
+                transactions by {{unaccounted}}, from older changes made without a transaction or rounding.
+            </p>
+            {% endif %}
         </div>
     </div>
 </div>

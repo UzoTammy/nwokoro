@@ -7,6 +7,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from ..locations import LocationChoicesMixin
 from ..forms import (BusinessCreateForm, BusinessUpdateForm, BusinessLiquidateForm, BusinessWithdrawForm,
                      ReCapitalizeForm)
+from djmoney.money import Money
+
 from ..models import Saving, Business, FinancialData
 from ..tools import get_assets_liabilities, get_value
 
@@ -64,6 +66,8 @@ class BusinessListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         context['business'] = business.order_by('unit_cost_currency')
         context['business_total'] = get_value(business, 'business')
         context['to_usd_total'] = sum(biz.to_usd() for biz in business)
+        context['closed'] = (Business.objects.filter(owner=self.request.user, is_active=False)
+                             .select_related('next_year').order_by('name', '-date'))
         return context
 
 
@@ -106,6 +110,22 @@ class BusinessDetailView(LoginRequiredMixin, DetailView):
 
     def get_queryset(self):
         return Business.objects.filter(owner=self.request.user)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        business = self.object
+        ledger = business.ledger()
+        context['ledger'] = ledger
+
+        # What the ledger says the capital should be vs. what it is (older entries may be
+        # missing, or capital may have been edited directly in the past)
+        expected = ledger[-1]['capital'] if ledger else Money(0, business.unit_cost.currency)
+        actual = business.capital() if business.is_active else Money(0, business.unit_cost.currency)
+        context['unaccounted'] = abs(actual - expected)
+
+        context['next_year'] = getattr(business, 'next_year', None)
+        context['can_recapitalize'] = business.recapitalize_refusal() is None
+        return context
 
 
 class BusinessUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):

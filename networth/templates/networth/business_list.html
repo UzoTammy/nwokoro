@@ -74,6 +74,34 @@
         {% endif %}
     </div>
 
+    {% if closed %}
+    <div class="row mb-3">
+        <div class="col-sm-8 font-weight-lighter">
+            <h4 class="font-weight-lighter">Closed</h4>
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th class="text-center">Started</th>
+                        <th class="text-center">Liquidated</th>
+                        <th class="text-center">Then</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for object in closed %}
+                    <tr>
+                        <td><a href="{% url 'networth-business-detail' object.pk %}">{{object.name}}</a></td>
+                        <td class="text-center">{{object.date}}</td>
+                        <td class="text-center">{{object.liquidation_entry.timestamp|date:"Y-m-d"|default:"—"}}</td>
+                        <td class="text-center">{% if object.next_year %}Re-capitalized{% else %}Closed{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
 </div>
 
 {% endblock content %}
