@@ -5,25 +5,21 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone
 from django.urls import reverse_lazy
 from django.contrib import messages
-from django.core.paginator import Paginator
 from django.views.generic import TemplateView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 from babel.numbers import format_percent
 from djmoney.models.fields import Money
 
-from ..models import (
-    FinancialData, RewardFund, InfoNote,
-    SavingsTransaction, InvestmentTransaction, BusinessTransaction,
-    BorrowedFundTransaction, StockTransaction, FixedAssetTransaction,
-)
+from ..models import FinancialData, RewardFund, InfoNote
 from ..tools import (
     valuation, ytd_roi, networth_by_currency, currency_list,
-    get_transactions, networth_ratio, number_of_instruments, number_of_assets,
+    networth_ratio, number_of_instruments, number_of_assets,
     exchange_rate, set_roi, get_year_financial, current_year_roi, AggregatedAsset,
     naira_breach_probability, investment_growth_comparison, risk_adjusted_ng_edge,
 )
 from ..risk import portfolio_risk
+from .transactions import recent_entries
 
 
 def get_target():
@@ -155,11 +151,7 @@ class NetworthHomeView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
             }
 
         # Section 7: Recent Transactions
-        transactions = [
-            SavingsTransaction, InvestmentTransaction, BusinessTransaction,
-            StockTransaction, BorrowedFundTransaction, FixedAssetTransaction,
-        ]
-        context['recent_transactions'] = get_transactions(*transactions)
+        context['recent_transactions'] = recent_entries(self.request.user)
 
         # Section 8: Asset Ratio
         context['asset_ratio'] = networth_ratio(self.request.user, 'NG', 'NGN')
@@ -336,27 +328,4 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             context['ytd_roi_total_prev_year'] = get_ytd_roi_total(self.request.user, current_year - 1)
             context['ytd_roi_total_next_year'] = get_ytd_roi_total(self.request.user, current_year + 1)
 
-        return context
-
-
-class TransactionListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
-    template_name = 'networth/transaction_list.html'
-
-    def test_func(self):
-        if self.request.user.is_staff:
-            return True
-        return False
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        transactions = [
-            SavingsTransaction, InvestmentTransaction, BusinessTransaction,
-            StockTransaction, BorrowedFundTransaction, FixedAssetTransaction,
-        ]
-        all_transactions = get_transactions(*transactions, period='year')
-        paginator = Paginator(all_transactions, 25)
-        page_obj = paginator.get_page(self.request.GET.get('page'))
-        context['transactions'] = page_obj.object_list
-        context['page_obj'] = page_obj
-        context['is_paginated'] = page_obj.has_other_pages()
         return context

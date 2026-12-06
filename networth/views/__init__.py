@@ -1,6 +1,7 @@
 from .dashboard import (
-    NetworthHomeView, NetworthHistoryView, DashboardView, TransactionListView,
+    NetworthHomeView, NetworthHistoryView, DashboardView,
 )
+from .transactions import TransactionListView
 from .savings import (
     SavingListView, SavingCreateView, SavingDetailView, SavingUpdateView,
     SavingsConversionView, SavingsCounterTransferView,

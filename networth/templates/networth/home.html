@@ -415,15 +415,11 @@
         </tr>
       </thead>
       <tbody>
-        {% for transaction in recent_transactions %}
+        {% for row in recent_transactions %}
         <tr>
-          {% for param in transaction %}
-          {% if forloop.counter == 3 %}
-          <td class=" text-right">{{param}}</td>
-          {% else %}
-          <td>{{param}}</td>
-          {% endif %}
-          {% endfor %}
+          <td><a href="{{row.url}}">{{row.asset}}</a> <small class="text-muted">{{row.kind|default:row.ledger.label}}</small></td>
+          <td>{{row.timestamp|date:"Y-m-d"}}</td>
+          <td class=" text-right">{% if row.debit is not None %}{{row.debit}}{% else %}{{row.credit}}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

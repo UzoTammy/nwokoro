@@ -1,15 +1,14 @@
 import datetime
 import calendar
 from decimal import Decimal
-from itertools import chain
-from typing import Optional, List, Literal
+from typing import Optional, List
 from dateutil.relativedelta import relativedelta
 
 import numpy as np
 from scipy.stats import norm
 
 from django.core.mail import EmailMultiAlternatives
-from django.db.models import F, QuerySet, Value, Avg
+from django.db.models import F, QuerySet, Avg
 from django.db.models.aggregates import Sum
 from django.http import HttpResponse
 from django.template.loader import render_to_string
@@ -626,25 +625,6 @@ def investments_by_holder(owner):
             'native_totals': list(native_totals.values()),
         }})
     return stack
-
-def get_transactions(*transactions, period:Literal['recent','year','all']='recent'):
-     
-    bucket = list()   
-    for transaction in transactions:
-        qs = transaction.objects.only('timestamp', 'amount_currency', 'amount')
-        action = qs.model.__name__[:-11]
-        qss = qs.annotate(action=Value(action)).values_list('action', 'timestamp__date', 'amount_currency', 'amount')
-        qss = list((item[0], item[1], f'{item[2]}{item[3]:,.2f}') for item in qss)
-        bucket.append(qss)
-    chained_bucket = chain(*bucket)
-    sorted_bucket = sorted(chained_bucket, key=lambda x:x[1], reverse=True)
-    if period == 'recent':
-        sorted_bucket = sorted_bucket[:6]
-    elif period == 'year':
-        year = datetime.date.today().year
-        sorted_bucket = [ t for t in sorted_bucket if t[1].year==year ]
-    
-    return sorted_bucket
 
 def networth_ratio(owner, country, currency, base_currency='USD'):
     """

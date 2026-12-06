@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, InjectFund, Investment, Rent, RewardFund, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, InjectFund, Investment, InvestmentTransaction, Rent, RewardFund, Saving,
                      SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -2083,3 +2083,59 @@ class FundFlowTest(SavingsTestBase):
     def test_rewards_page_shows_take_outs(self):
         self.assertRedirects(self.client.get(reverse('reward-list')),
                              reverse('networth-external-fund-home') + '?show=out')
+
+
+class TransactionListTest(SavingsTestBase):
+    """All transactions: only the user's, by year, type and search, linked to each asset."""
+
+    def setUp(self):
+        super().setUp()
+        now = timezone.now()
+        self.salary = SavingsTransaction.objects.create(user=self.owner, savings=self.cad, amount=Money(50, 'CAD'),
+                                                        description='Salary', timestamp=now, transaction_type='CR')
+        self.inv = Investment.objects.create(owner=self.owner, holder='Axa', principal=Money(100, 'CAD'), rate=5,
+                                             start_date=timezone.localdate(), duration=90, host_country='CA')
+        self.put_in = InvestmentTransaction.objects.create(user=self.owner, investment=self.inv, amount=Money(100, 'CAD'),
+                                                           timestamp=now - datetime.timedelta(hours=1),
+                                                           transaction_type='CR', description='Invested from Scotia')
+        SavingsTransaction.objects.create(user=self.other, savings=self.theirs, amount=Money(9, 'CAD'),
+                                          description='Theirs', timestamp=now, transaction_type='CR')
+        SavingsTransaction.objects.create(user=self.owner, savings=self.ngn, amount=Money(7, 'NGN'),
+                                          description='Old', transaction_type='DR',
+                                          timestamp=timezone.make_aware(datetime.datetime(2024, 5, 1)))
+        self.url = reverse('transaction-list')
+
+    def entries(self, query=''):
+        return [row['entry'] for row in self.client.get(self.url + query).context['transactions']]
+
+    def test_this_years_own_entries_newest_first(self):
+        self.assertEqual(self.entries(), [self.salary, self.put_in])
+        row = self.client.get(self.url).context['transactions'][1]
+        self.assertEqual((row['asset'], row['kind'], row['credit'], row['debit']),
+                         ('Axa', 'Put in', Money(100, 'CAD'), None))
+        self.assertEqual(row['url'], reverse('networth-investment-detail', args=[self.inv.pk]))
+
+    def test_filters(self):
+        self.assertEqual(self.entries('?type=investments'), [self.put_in])
+        self.assertEqual(self.entries('?q=salary'), [self.salary])
+        self.assertEqual(self.entries('?q=axa'), [self.put_in])
+        self.assertEqual([e.description for e in self.entries('?year=2024')], ['Old'])
+        self.assertEqual(self.entries('?year=1999&type=nope'), [self.salary, self.put_in])
+        context = self.client.get(self.url + '?q=salary').context
+        self.assertEqual(dict((l.key, c) for l, c in context['counts'])['savings'], 1)
+        self.assertEqual(context['total'], 1)
+
+    def test_pages_keep_the_filters(self):
+        response = self.client.get(self.url + '?type=savings&q=sal&page=1')
+        self.assertEqual(response.context['query'], 'type=savings&q=sal')
+
+    def test_recent_entries_are_the_users_own(self):
+        from .views.transactions import recent_entries
+        self.assertEqual([r['entry'] for r in recent_entries(self.owner)][:2], [self.salary, self.put_in])
+        self.assertNotIn('Theirs', [r['entry'].description for r in recent_entries(self.owner)])
+
+    def test_dashboard_lists_recent_entries(self):
+        response = self.client.get(reverse('networth-home'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, reverse('networth-investment-detail', args=[self.inv.pk]))
+        self.assertNotContains(response, 'Theirs')
