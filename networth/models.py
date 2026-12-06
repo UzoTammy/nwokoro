@@ -1,6 +1,6 @@
 from babel.numbers import format_percent
 from decimal import Decimal
-from django.db import models
+from django.db import models, transaction as db_transaction
 from djmoney.models.fields import MoneyField
 from djmoney.money import Money
 from account.models import User
@@ -553,31 +553,48 @@ class Business(models.Model):
         )
 
     def liquidate(self, **form_data):
+        """Close the business: pay capital +/- the profit or loss into a savings account and
+        take the business off the books. Returns the amount paid out."""
+        if not self.is_active:
+            raise ValueError(f'{self.name} has already been liquidated')
 
         if form_data['return_type'] == 'P':
             amount = self.capital() + form_data['value']
         else:
             amount = self.capital() - form_data['value']
-        
-        BusinessTransaction.objects.create(
-            user=self.owner,
-            business=self,
-            amount=amount,
-            description=f"Liquidation of {self.name}",
-            transaction_type='DR'         
-        )
+        if amount.amount < 0:
+            raise ValueError('A loss cannot exceed the capital')
 
-        SavingsTransaction.objects.create(
-            user=self.owner,
-            savings=form_data['savings_account'],
-            amount=amount,
-            description='Business liquidation',
-            timestamp=form_data['timestamp'],
-            transaction_type='CR'
-        )
+        savings_account = form_data['savings_account']
+        timestamp = form_data['timestamp']
 
-        form_data['savings_account'].value += amount
-        form_data['savings_account'].save()
+        with db_transaction.atomic():
+            BusinessTransaction.objects.create(
+                user=self.owner,
+                business=self,
+                amount=amount,
+                description=f"Liquidation of {self.name}",
+                timestamp=timestamp,
+                transaction_type='DR'
+            )
+
+            SavingsTransaction.objects.create(
+                user=self.owner,
+                savings=savings_account,
+                amount=amount,
+                description=f'Liquidation of {self.name}',
+                timestamp=timestamp,
+                transaction_type='CR'
+            )
+
+            savings_account.value += amount
+            savings_account.save()
+
+            # Its value now sits in savings; leaving it active would count it twice
+            self.is_active = False
+            self.save()
+
+        return amount
 
         
     def re_capitalize(self, **form_data):

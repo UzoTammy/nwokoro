@@ -1,6 +1,6 @@
 from django.urls import reverse_lazy, reverse
 from django.contrib import messages
-from django.shortcuts import get_object_or_404
+from django.shortcuts import get_object_or_404, redirect
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
@@ -102,13 +102,26 @@ class BusinessLiquidateView(LoginRequiredMixin, OwnedBusinessMixin, FormView):
     template_name = 'networth/liquidate_form.html'
     form_class = BusinessLiquidateForm
 
-    def get_success_url(self):
-        return reverse('networth-business-detail', kwargs={'pk': self.kwargs['pk']})
+    success_url = reverse_lazy('business-list')
+
+    def get(self, request, *args, **kwargs):
+        return self.refuse_if_closed() or super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        return self.refuse_if_closed() or super().post(request, *args, **kwargs)
+
+    def refuse_if_closed(self):
+        business = self.get_business()
+        if not business.is_active:
+            messages.error(self.request, f'{business.name} has already been liquidated.')
+            return redirect('networth-business-detail', pk=business.pk)
+        return None
 
     def form_valid(self, form):
         business = self.get_business()
-        business.liquidate(**form.cleaned_data)
-        messages.success(self.request, "Liquidation complete, proceed to recapitalize !!!")
+        amount = business.liquidate(**form.cleaned_data)
+        messages.success(self.request,
+                         f"{business.name} liquidated: {amount} paid into {form.cleaned_data['savings_account']}.")
         return super().form_valid(form)
 
 

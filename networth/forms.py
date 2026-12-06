@@ -447,14 +447,22 @@ class BusinessLiquidateForm(forms.Form):
         self.fields['savings_account'].initial = qs.first()
             
     def clean(self):
-        
-        if self.cleaned_data['value'] is None:
-            self.cleaned_data['value'] = Money(0.0, self.currency)
+        cleaned_data = super().clean()
+        if 'value' in self.errors:
+            return cleaned_data
 
-        elif self.cleaned_data['value'] < 0.0:
-                raise ValidationError('Value cannot take a negative value, choose "Loss" from Profit/Loss')
-        else:
-            self.cleaned_data['value'] = Money(self.cleaned_data['value'], self.currency)
+        value = cleaned_data.get('value')
+        if value is None:
+            value = Decimal('0')
+        if value < 0:
+            raise ValidationError('Value cannot take a negative value, choose "Loss" from Profit/Loss')
+
+        capital = self.business.capital()
+        if cleaned_data.get('return_type') == 'L' and value > capital.amount:
+            raise ValidationError(f'A loss cannot be more than the capital ({capital})')
+
+        cleaned_data['value'] = Money(value, self.currency)
+        return cleaned_data
 
 class ReCapitalizeForm(forms.Form):
     savings = forms.ModelChoiceField(queryset=Saving.objects.none(), label='From')

@@ -19,20 +19,4 @@
     </div>
 </div>
 
-<script>
-    divShares = document.getElementById('div_id_number_of_shares')
-    liquidationType = document.getElementById('id_liquidation_type')
-    numberOfShares = document.getElementById('id_number_of_shares')
-    
-    liquidationType.addEventListener('change', (event) => {
-        const selectedValue = event.target.value;
-        
-        if (selectedValue == 'C') {
-            divShares.style.display = 'none';
-            numberOfShares.value = null
-        } else {
-            divShares.style.display = 'block';
-        }
-    })
-</script>
 {% endblock %}

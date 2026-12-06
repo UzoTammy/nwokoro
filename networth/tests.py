@@ -9,7 +9,8 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import Business, ExchangeRate, Saving
+from .models import Business, BusinessTransaction, ExchangeRate, Saving, SavingsTransaction
+from .tools import get_assets_liabilities, networth_by_currency
 
 STATIC = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
@@ -171,3 +172,62 @@ class BusinessOwnershipTest(TestCase):
         url = reverse('networth-business-create', args=[self.other_saving.pk])
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertEqual(self.client.post(url, {}).status_code, 404)
+
+
+class BusinessLiquidationTest(TestCase):
+    """Liquidating pays capital +/- profit or loss into savings and takes the business off the books (#28)."""
+
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.saving = Saving.objects.create(owner=self.owner, holder='Owner Bank', host_country='CA',
+                                            value=Money(5000, 'CAD'))
+        self.business = Business.objects.create(owner=self.owner, name='Owner Biz', shares=10,
+                                                unit_cost=Money(100, 'CAD'), host_country='CA')
+        self.url = reverse('networth-business-liquidate', args=[self.business.pk])
+        self.client.force_login(self.owner)
+
+    def liquidate(self, return_type='P', value='0'):
+        return self.client.post(self.url, {'savings_account': self.saving.pk, 'timestamp': '2026-11-30T10:00',
+                                           'return_type': return_type, 'value': value})
+
+    def test_profit_is_paid_into_savings_and_business_is_closed(self):
+        response = self.liquidate('P', '250')
+        self.assertRedirects(response, reverse('business-list'))
+        self.saving.refresh_from_db()
+        self.business.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(6250, 'CAD'))     # 5000 + capital 1000 + profit 250
+        self.assertFalse(self.business.is_active)
+        self.assertNotIn(self.business, get_assets_liabilities(owner=self.owner)['business'])
+
+    def test_loss_is_taken_off_the_capital(self):
+        self.liquidate('L', '400')
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(5600, 'CAD'))     # 5000 + capital 1000 - loss 400
+
+    def test_networth_unchanged_when_liquidated_at_cost(self):
+        before = networth_by_currency('CAD', self.owner)
+        self.liquidate('P', '')                                     # blank value means no profit
+        self.assertEqual(networth_by_currency('CAD', self.owner), before)
+
+    def test_both_ledger_entries_use_the_chosen_date(self):
+        self.liquidate('P', '0')
+        business_entry = BusinessTransaction.objects.get(business=self.business)
+        savings_entry = SavingsTransaction.objects.filter(savings=self.saving).latest('pk')
+        self.assertEqual(business_entry.timestamp, savings_entry.timestamp)
+        self.assertEqual(business_entry.timestamp.date(), datetime.date(2026, 11, 30))
+
+    def test_loss_larger_than_capital_is_rejected(self):
+        response = self.liquidate('L', '1000.01')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context['form'].non_field_errors())
+        self.business.refresh_from_db()
+        self.assertTrue(self.business.is_active)
+
+    def test_cannot_liquidate_twice(self):
+        self.liquidate('P', '0')
+        detail = reverse('networth-business-detail', args=[self.business.pk])
+        self.assertRedirects(self.liquidate('P', '0'), detail)
+        self.assertRedirects(self.client.get(self.url), detail)
+        self.saving.refresh_from_db()
+        self.assertEqual(self.saving.value, Money(6000, 'CAD'))     # paid out once only
