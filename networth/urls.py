@@ -30,6 +30,8 @@ urlpatterns = [
     path('annual/report/', AnnualReportView.as_view(), name='annual-report'),
     path('transactions/', TransactionListView.as_view(), name='transaction-list'),
     path('investment/list/', InvestmentListView.as_view(), name='investment-list'),
+    path('investment/create/', InvestmentCreateView.as_view(), name='networth-investment-add'),
+    # from a savings account's page: `pk` is the account it is paid from
     path('investment/<int:pk>/create/', InvestmentCreateView.as_view(),
          name='networth-investment-create'),
     path('investment/<int:pk>/detail/', InvestmentDetailView.as_view(),

@@ -8,156 +8,172 @@
         <span class="navbar-toggler-icon"></span>
     </button>
     <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
-        <div class="navbar-nav mr-auto"></div>
+        <div class="navbar-nav mr-auto">
+            <a class="nav-link" href="{% url 'institution-report' %}"><i class="fas fa-university"></i> By institution</a>
+        </div>
         <div class="navbar-nav">
             <a class="nav-link" href="{% url 'networth-home' %}" title="Back to home"><i class="fas fa-times-circle text-danger"></i></a>
         </div>
     </div>
 </nav>
 
-<div class="container-fluid mt-5 p-3">
-    <div class="row mt-1">
+<div class="container mt-5">
+    <div class="row mt-1 align-items-center">
         <div class="col">
-            <h1 class="font-weight-lighter">Investment</h1>
+            <h1 class="font-weight-lighter">Investments</h1>
+        </div>
+        <div class="col-auto">
+            <a class="btn btn-outline-dark" href="{% url 'networth-investment-add' %}"><i class="fa fa-plus"></i> New investment</a>
         </div>
     </div>
 
-    <div class="row mt-4">
-        {% if investments %}
-        <div class="col-sm-8 font-weight-lighter">
+    {% if attention %}
+    <div class="alert alert-warning mt-2">
+        <strong>Matured</strong>
+        <ul class="mb-0">
+            {% for inv in attention %}
+            <li>
+                <a href="{% url 'networth-investment-detail' inv.pk %}">{{inv.holder}}</a>
+                {{inv.category}}: {{inv.value_at_maturity}} due {{inv.maturity|date:"Y-m-d"}}
+                · <a href="{% url 'networth-investment-rollover' inv.pk %}">Roll over</a>
+                · <a href="{% url 'networth-investment-terminate' inv.pk %}">Close</a>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
 
-            <div class="card mb-4">
-                <table class="table mb-0" data-toggle="table">
+    <div class="row mb-3 mt-2">
+        {% if investments %}
+        <div class="col-lg-9 font-weight-lighter">
+            <div class="table-responsive">
+                <table class="table">
                     <thead>
                         <tr>
-                            <th>Holder</th>
-                            <th>Maturity</th>
-                            <th>Due</th>
+                            <th>Investment</th>
+                            <th class="text-center">Matures</th>
                             <th class="text-right">Rate</th>
                             <th class="text-right">Principal</th>
-                            <th class="text-right">Principal($)</th>
-                            <th class="text-right">Accrued ROI</th>
-                            <th class="text-right">Accrued ROI($)</th>
+                            <th class="text-right">Interest so far</th>
+                            <th class="text-right">At maturity</th>
+                            <th class="text-right">To USD</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {% for investment in investments %}
+                        {% for inv in investments %}
                         <tr>
-                            <td><a href="{% url 'networth-investment-detail' investment.pk %}">{{investment.holder}}</a></td>
-                            <td>{{investment.maturity}}</td>
                             <td>
-                                {% if investment.due_in_days == 0 %}
-                                <span class="badge badge-success">Matured</span>
-                                {% elif investment.due_in_days < 0 %}
-                                <span class="badge badge-success">{{investment.due_in_days|scalar_value}}d ago</span>
-                                {% elif investment.due_in_days <= 30 %}
-                                <span class="badge badge-warning">in {{investment.due_in_days}}d</span>
-                                {% else %}
-                                <span class="text-muted small">in {{investment.due_in_days}}d</span>
-                                {% endif %}
+                                <a href="{% url 'networth-investment-detail' inv.pk %}">{{inv.holder}}</a>
+                                <small class="text-muted">{{inv.category}} · {{inv.host_country}}</small>
                             </td>
-                            <td class="text-right">{{investment.rate}}%</td>
-                            <td class="text-right">{{investment.principal}}</td>
-                            <td class="text-right">{{investment.to_usd}}</td>
-                            <td class="text-right">{{investment.present_roi}}</td>
-                            <td class="text-right">{{investment.present_roi|to_usd}}</td>
+                            <td class="text-center">
+                                {{inv.maturity|date:"Y-m-d"}}
+                                {% if inv.needs_action %}<span class="badge badge-warning">Matured</span>
+                                {% elif inv.is_due_soon %}<span class="badge badge-info">in {{inv.due_in_days}}d</span>{% endif %}
+                            </td>
+                            <td class="text-right">{{inv.rate}}%</td>
+                            <td class="text-right">{{inv.principal}}</td>
+                            <td class="text-right text-success">{{inv.present_roi}}</td>
+                            <td class="text-right">{{inv.value_at_maturity}}</td>
+                            <td class="text-right">{{inv.to_usd}}</td>
+                        </tr>
+                        {% endfor %}
+                        <tr>
+                            <td colspan="6">Total principal in USD</td>
+                            <td class="text-right">{{to_usd_total}}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            {% if year_roi %}
+            <h4 class="font-weight-lighter mt-3">Maturing in {{year}}</h4>
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Currency</th>
+                        <th class="text-right">Principal</th>
+                        <th class="text-right">Interest</th>
+                        <th class="text-right">Interest in USD</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for currency, row in year_roi.items %}
+                    <tr>
+                        <td>{{currency}}</td>
+                        <td class="text-right">{{row.principal}}</td>
+                        <td class="text-right">{{row.roi}}</td>
+                        <td class="text-right">{{row.roi_usd}}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+        </div>
+
+        <div class="col-lg-3 font-weight-lighter">
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item list-group-item-primary text-center">Summary</li>
+                <li class="list-group-item">Investments <span class="float-right badge badge-info">{{investments|length}}</span></li>
+                <li class="list-group-item">Principal in USD<span class="float-right">{{to_usd_total}}</span></li>
+            </ul>
+            {% for currency, row in by_currency %}
+            <h6 class="mt-3">{{currency}}</h6>
+            <ul class="list-group list-group-flush small">
+                <li class="list-group-item">Principal<span class="float-right">{{row.principal}}</span></li>
+                <li class="list-group-item">Interest so far<span class="float-right">{{row.interest}}</span></li>
+                <li class="list-group-item">At maturity<span class="float-right">{{row.at_maturity}}</span></li>
+            </ul>
+            {% endfor %}
+
+            <h6 class="mt-3">By institution</h6>
+            <ul class="list-group list-group-flush small">
+                {% for h in by_holder %}
+                <li class="list-group-item">
+                    {{h.holder}}{% if h.count > 1 %} <span class="badge badge-light">{{h.count}}</span>{% endif %}
+                    <span class="float-right">{{h.usd}}</span>
+                    <div class="text-muted">{{h.rate}}% · next matures {{h.next|date:"Y-m-d"}}</div>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% else %}
+        <div class="col">
+            <p class="font-italic">No open investments. Start one with money from a savings account.</p>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if closed %}
+    <div class="row mb-3">
+        <div class="col-lg-9 font-weight-lighter">
+            <h4 class="font-weight-lighter">Closed in {{year}}</h4>
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Investment</th>
+                            <th class="text-center">Closed</th>
+                            <th class="text-right">Principal</th>
+                            <th class="text-right">Earned</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in closed %}
+                        <tr>
+                            <td><a href="{% url 'networth-investment-detail' row.investment.pk %}">{{row.investment.holder}}</a>
+                                <small class="text-muted">{{row.investment.category}}</small></td>
+                            <td class="text-center">{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td class="text-right">{{row.investment.principal}}</td>
+                            <td class="text-right {% if row.earned.amount < 0 %}text-danger{% else %}text-success{% endif %}">{{row.earned}}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
-
-            <div class="card">
-                <div class="card-body">
-                    <h5 class="font-weight-lighter mb-3">Maturing This Year</h5>
-                    <table class="table mb-0" data-toggle="table">
-                        <thead>
-                            <tr>
-                                <th>Currency</th>
-                                <th class="text-right">Principal</th>
-                                <th class="text-right">ROI</th>
-                                <th class="text-right">ROI($)</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for key, investment in year_roi.items %}
-                            {% if investment.principal.amount > 0 %}
-                            <tr>
-                                <td>{{key}}</td>
-                                <td class="text-right">{{investment.principal}}</td>
-                                <td class="text-right">{{investment.roi}}</td>
-                                <td class="text-right">{{investment.roi_usd}}</td>
-                            </tr>
-                            {% endif %}
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
         </div>
-
-        <div class="col-sm-4">
-            <div class="card">
-                <ul class="list-group list-group-flush font-weight-lighter">
-                    <li class="list-group-item list-group-item-primary text-center">Summary</li>
-                    <li class="list-group-item">Count
-                        <span class="float-right badge badge-info">{{investment_count}}</span>
-                    </li>
-                    {% for investment in investment_total %}
-                    <li class="list-group-item">{{investment.currency}}
-                        <span class="float-right">{{investment}}</span>
-                    </li>
-                    {% endfor %}
-                    <li class="list-group-item bg-light">Total (USD)
-                        <span class="float-right">{{to_usd_total}}</span>
-                    </li>
-                    <li class="list-group-item list-group-item-info mt-3">Holders
-                        <span class="float-right"><a href="{% url 'institution-report' %}">Details</a></span>
-                    </li>
-                    {% for investment in investments_summary %}
-                    <li class="list-group-item">
-                        {{investment.holder}}
-                        <span class="float-right">{{investment.value}}</span>
-                    </li>
-                    {% endfor %}
-                </ul>
-            </div>
-
-            {% if holder_rates %}
-            <div class="card mt-4">
-                <ul class="list-group list-group-flush font-weight-lighter">
-                    <li class="list-group-item list-group-item-primary text-center">Multi-Investment Holders</li>
-                    {% for item in holder_rates %}
-                    <li class="list-group-item">
-                        {{item.holder}} <span class="badge badge-info">{{item.count}}</span>
-                        <span class="float-right">{{item.rate}}%</span>
-                        <div class="small text-muted">
-                            Next due {{item.maturity}}
-                            {% if item.due_in_days == 0 %}
-                            <span class="badge badge-success">Matured</span>
-                            {% elif item.due_in_days < 0 %}
-                            <span class="badge badge-success">{{item.due_in_days|scalar_value}}d ago</span>
-                            {% elif item.due_in_days <= 30 %}
-                            <span class="badge badge-warning">in {{item.due_in_days}}d</span>
-                            {% else %}
-                            (in {{item.due_in_days}}d)
-                            {% endif %}
-                        </div>
-                    </li>
-                    {% endfor %}
-                </ul>
-            </div>
-            {% endif %}
-        </div>
-
-        {% else %}
-        <div class="col">
-            <p class="font-italic text-muted">No investments found.</p>
-            <a class="btn btn-outline-primary" href="{% url 'networth-home' %}">Go to Home</a>
-        </div>
-        {% endif %}
     </div>
+    {% endif %}
 </div>
 
 {% endblock content %}

@@ -13,7 +13,7 @@ from djmoney.money import Money
 
 from account.models import Preference
 from .locations import add_location, location_choices, location_usage, remove_location
-from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Rent, Saving,
+from .models import (BorrowedFund, BorrowedFundTransaction, Business, BusinessTransaction, ExchangeRate, FixedAsset, FixedAssetTransaction, Investment, Rent, Saving,
                      SavingsTransaction, Stock, StockTransaction, shift_months)
 from .tools import AggregatedAsset, get_assets_liabilities, networth_by_currency
 
@@ -1860,3 +1860,122 @@ class SavingsMoneyTest(SavingsTestBase):
         self.assertIn('source_account', response.context['form'].errors)
         self.refresh(self.cad)
         self.assertEqual(self.cad.value, Money(1000, 'CAD'))
+
+
+class InvestmentTestBase(TestCase):
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.other = make_user('other@example.com')
+        self.saving = Saving.objects.create(owner=self.owner, holder='Scotia', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.payout = Saving.objects.create(owner=self.owner, holder='RBC', host_country='CA', value=Money(0, 'CAD'))
+        self.theirs = Saving.objects.create(owner=self.other, holder='Theirs', host_country='CA',
+                                            value=Money(10000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def invest(self, start=datetime.date(2025, 1, 1), principal=1000, rate=5, duration=365):
+        return self.saving.create_investment(holder='EQ Bank', principal=Money(principal, 'CAD'), rate=rate,
+                                             start_date=start, duration=duration, category='GIC')
+
+    def refresh(self, *objects):
+        for obj in objects:
+            obj.refresh_from_db()
+
+
+class InvestmentCreateTest(InvestmentTestBase):
+
+    def post(self, url, **overrides):
+        data = {'holder': 'EQ Bank', 'category': 'GIC', 'savings_account': self.saving.pk, 'principal_0': '2000',
+                'principal_1': 'CAD', 'rate': '4.5', 'start_date': '2026-03-01', 'duration': '365',
+                'host_country': 'CA'}
+        data.update(overrides)
+        return self.client.post(url, data)
+
+    def test_create_from_the_list(self):
+        response = self.post(reverse('networth-investment-add'))
+        inv = Investment.objects.get(owner=self.owner)
+        self.assertRedirects(response, reverse('networth-investment-detail', args=[inv.pk]))
+        self.refresh(self.saving)
+        self.assertEqual(self.saving.value, Money(8000, 'CAD'))
+        local = timezone.get_default_timezone()
+        for entry in (inv.investment_transactions.get(), SavingsTransaction.objects.get(savings=self.saving)):
+            self.assertEqual(entry.timestamp.astimezone(local).date(), datetime.date(2026, 3, 1))
+
+    def test_savings_page_preselects_and_others_accounts_are_refused(self):
+        url = reverse('networth-investment-create', args=[self.saving.pk])
+        self.assertEqual(self.client.get(url).context['form'].initial['savings_account'], self.saving.pk)
+        self.assertEqual(self.client.get(reverse('networth-investment-create', args=[self.theirs.pk])).status_code, 404)
+        response = self.post(reverse('networth-investment-add'), savings_account=self.theirs.pk)
+        self.assertIn('savings_account', response.context['form'].errors)
+        self.assertIn('savings_account', self.post(url, principal_0='20000').context['form'].errors)
+        self.assertFalse(Investment.objects.filter(owner=self.owner).exists())
+
+
+class InvestmentOwnershipTest(InvestmentTestBase):
+
+    def test_another_users_investment_is_not_found(self):
+        theirs = self.theirs.create_investment(holder='X', principal=Money(100, 'CAD'), rate=5,
+                                               start_date=datetime.date(2025, 1, 1), duration=30, category='GIC')
+        for name in ('networth-investment-detail', 'networth-investment-update', 'networth-investment-rollover',
+                     'networth-investment-terminate'):
+            with self.subTest(page=name):
+                self.assertEqual(self.client.get(reverse(name, args=[theirs.pk])).status_code, 404)
+
+    def test_payout_accounts_are_only_the_owners(self):
+        inv = self.invest()
+        for name in ('networth-investment-rollover', 'networth-investment-terminate'):
+            with self.subTest(page=name):
+                form = self.client.get(reverse(name, args=[inv.pk])).context['form']
+                self.assertNotIn(self.theirs, form.fields['savings_account'].queryset)
+
+
+class InvestmentLifecycleTest(InvestmentTestBase):
+
+    def test_close_pays_savings_and_counts_earnings(self):
+        inv = self.invest()
+        url = reverse('networth-investment-terminate', args=[inv.pk])
+        response = self.client.post(url, {'amount': '1050', 'savings_account': self.payout.pk,
+                                          'timestamp': '2026-01-02T10:00'})
+        self.assertRedirects(response, reverse('networth-investment-detail', args=[inv.pk]))
+        self.refresh(inv, self.payout)
+        self.assertFalse(inv.is_active)
+        self.assertEqual(self.payout.value, Money(1050, 'CAD'))
+        self.assertEqual(inv.earned(), Money(50, 'CAD'))
+        self.assertEqual(AggregatedAsset(self.owner, 2026).investments()[1].amount.quantize(Decimal('0.01')),
+                         Decimal('35.71'))                                # 50 CAD at 1.4
+        self.assertRedirects(self.client.get(url), reverse('networth-investment-detail', args=[inv.pk]))
+
+    def test_rollover_reinvesting_interest(self):
+        inv = self.invest()
+        response = self.client.post(reverse('networth-investment-rollover', args=[inv.pk]), {
+            'interest': '50', 'option': 'PI', 'start_date': '2026-01-01', 'rate': '4', 'duration': '180'})
+        new = Investment.objects.get(owner=self.owner, is_active=True)
+        self.assertRedirects(response, reverse('networth-investment-detail', args=[new.pk]))
+        self.refresh(inv)
+        self.assertEqual((new.principal, new.rate, new.duration), (Money(1050, 'CAD'), 4, 180))
+        self.assertEqual(inv.earned(), Money(50, 'CAD'))                     # counted as earned
+        self.assertEqual(new.investment_transactions.get().transaction_type, 'CR')
+        self.assertEqual(AggregatedAsset(self.owner, 2026).investments()[1].amount.quantize(Decimal('0.01')),
+                         Decimal('35.71'))
+
+    def test_rollover_paying_interest_out(self):
+        inv = self.invest()
+        url = reverse('networth-investment-rollover', args=[inv.pk])
+        data = {'interest': '50', 'option': 'PO', 'start_date': '2026-01-01', 'rate': '4', 'duration': '180'}
+        self.assertIn('savings_account', self.client.post(url, data).context['form'].errors)
+        self.client.post(url, dict(data, savings_account=self.payout.pk))
+        new = Investment.objects.get(owner=self.owner, is_active=True)
+        self.refresh(self.payout)
+        self.assertEqual((new.principal, self.payout.value), (Money(1000, 'CAD'), Money(50, 'CAD')))
+
+    def test_list_flags_matured_and_lists_closed(self):
+        matured = self.invest(start=datetime.date(2024, 1, 1))
+        current = self.invest(start=timezone.localdate(), principal=500)
+        done = self.invest(start=datetime.date(2025, 1, 1), principal=200)
+        done.terminate(Money(210, 'CAD'), self.payout, timezone.now())
+        context = self.client.get(reverse('investment-list')).context
+        self.assertEqual(context['attention'], [matured])
+        self.assertEqual(context['investments'], [matured, current])
+        self.assertEqual([(row['investment'], row['earned']) for row in context['closed']], [(done, Money(10, 'CAD'))])
+        self.assertTrue(self.client.get(reverse('networth-investment-detail', args=[done.pk])).context['earned'])

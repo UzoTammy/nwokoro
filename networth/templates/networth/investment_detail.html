@@ -2,51 +2,93 @@
 {% load custom_tag %}
 
 {% block content %}
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark fixed-top">
-    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
-        aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
-        <span class="navbar-toggler-icon"></span>
-    </button>
-    <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
-        <div class="navbar-nav mr-auto">
-        </div>
-        <div class="navbar-nav">
-            <a class="nav-link" href="{% url 'investment-list' %}" title="Close" aria-label="Close"><i class="fa fa-times-circle text-danger"></i></a>
-        </div>
-    </div>
-</nav>
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>
+                {{object.holder}} <small class="text-muted">{{object.category}} · {{object.host_country}}</small>
+                {% if not object.is_active %}<span class="badge badge-secondary">Closed</span>
+                {% elif object.needs_action %}<span class="badge badge-warning">Matured</span>
+                {% else %}<span class="badge badge-success">Active</span>{% endif %}
+            </h3>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
 
-<div class="container mt-5">
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-8">
-            <h3>{{object}}</h3>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Holder<span class="float-right">{{object.holder}}</span></li>
-                <li class="list-group-item">Principal<span class="float-right">{{object.principal}}</span></li>
-                <li class="list-group-item">Rate<span class="float-right">{{object.rate}}%</span></li>
-                <li class="list-group-item">Start Date<span class="float-right">{{object.start_date}}</span></li>
-                <li class="list-group-item">Maturity Date<span class="float-right">{{object.maturity}}</span></li>
-                <li class="list-group-item">Term<span class="float-right">{{object.duration}} days</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                <li class="list-group-item">Type<span class="float-right">{{object.category}}</span></li>
-                <li class="list-group-item">Description<span class="float-right">{{object.description|default:"—"}}</span></li>
-                <li class="list-group-item">Current Status<span class="float-right">
-                    {% if object.due_in_days == 0 %} Matured today
-                    {% elif object.due_in_days < 0 %} Matured {{object.due_in_days|scalar_value }} day(s) ago {% else %} Due in {{object.due_in_days}} day(s) {% endif %}</span></li>
-                <li class="list-group-item">Expected ROI<span class="float-right">{{object.roi}}</span></li>
-                <li class="list-group-item">Daily ROI<span class="float-right">{{object.daily_roi}}</span></li>
-                <li class="list-group-item text-success font-weight-bold">Present ROI<span class="float-right">{{object.present_roi}}</span></li>
-              </ul>
-              <hr>
+            {% if object.needs_action %}
+            <div class="alert alert-warning">
+                Matured on {{object.maturity|date:"Y-m-d"}}{% if object.due_in_days < 0 %}, {{object.due_in_days|scalar_value}} days ago{% endif %}.
+                Roll it over into a new term, or close it and pay {{object.value_at_maturity}} into savings.
+            </div>
+            {% endif %}
+
             <div class="row">
-                <div class="col">
-                    <a class="btn btn-outline-dark" href="{% url 'networth-investment-update' object.pk %}">Update</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-investment-rollover' object.pk %}">Rollover</a>
-                    <a class="btn btn-outline-dark" href="{% url 'networth-investment-terminate' object.pk %}">Terminate</a>
-                    <a class="btn btn-outline-dark float-right" href="{% url 'investment-list' %}">Back</a>
-                    
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Principal<span class="float-right font-weight-bold">{{object.principal}}</span></li>
+                        <li class="list-group-item">Rate<span class="float-right">{{object.rate}}% a year</span></li>
+                        <li class="list-group-item">Term<span class="float-right">{{object.duration}} days</span></li>
+                        <li class="list-group-item">Runs<span class="float-right">{{object.start_date|date:"Y-m-d"}} to {{object.maturity|date:"Y-m-d"}}</span></li>
+                        {% if object.is_active and not object.needs_action %}
+                        <li class="list-group-item">Matures in<span class="float-right">{{object.due_in_days}} days</span></li>
+                        {% endif %}
+                        <li class="list-group-item">Principal in USD<span class="float-right">{{object.to_usd}}</span></li>
+                    </ul>
+                </div>
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item list-group-item-light">Interest</li>
+                        {% if object.is_active %}
+                        <li class="list-group-item">Per day<span class="float-right">{{object.daily_roi}}</span></li>
+                        <li class="list-group-item">So far<span class="float-right text-success">{{object.present_roi}}</span></li>
+                        <li class="list-group-item">For the full term<span class="float-right">{{object.roi}}</span></li>
+                        <li class="list-group-item font-weight-bold">Value at maturity<span class="float-right">{{object.value_at_maturity}}</span></li>
+                        {% else %}
+                        <li class="list-group-item">Expected for the term<span class="float-right">{{object.roi}}</span></li>
+                        {% if closing_entry %}
+                        <li class="list-group-item">Closed at<span class="float-right">{{closing_entry.amount}} on {{closing_entry.timestamp|date:"Y-m-d"}}</span></li>
+                        <li class="list-group-item font-weight-bold">Earned
+                            <span class="float-right {% if earned.amount < 0 %}text-danger{% else %}text-success{% endif %}">{{earned}}</span></li>
+                        {% endif %}
+                        {% endif %}
+                    </ul>
                 </div>
             </div>
+
+            <div class="my-3">
+                {% if object.is_active %}
+                <a class="btn {% if object.needs_action %}btn-dark{% else %}btn-outline-dark{% endif %} mb-2" href="{% url 'networth-investment-rollover' object.pk %}">Roll Over</a>
+                <a class="btn btn-outline-danger mb-2" href="{% url 'networth-investment-terminate' object.pk %}">{% if object.needs_action %}Close{% else %}Close Early{% endif %}</a>
+                {% endif %}
+                <a class="btn btn-outline-secondary mb-2" href="{% url 'networth-investment-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'investment-list' %}">Back</a>
+            </div>
+
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Description</th>
+                            <th class="text-right">Put in</th>
+                            <th class="text-right">Taken out</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for entry in ledger %}
+                        <tr>
+                            <td>{{entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{entry.description|default:"—"}}</td>
+                            <td class="text-right">{% if entry.transaction_type == 'CR' %}{{entry.amount}}{% endif %}</td>
+                            <td class="text-right">{% if entry.transaction_type == 'DR' %}{{entry.amount}}{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="font-italic">No transactions recorded.</p>
+            {% endif %}
         </div>
     </div>
 </div>

@@ -39,40 +39,14 @@ class Saving(models.Model):
         return Money(value.amount, 'USD')
     
 
-    def create_investment(self, holder, principal, rate, start_date: datetime, duration, category):
-    
-        investment = Investment.objects.create(
-            owner = self.owner,
-            holder = holder,
-            principal = principal,
-            rate = rate,
-            start_date = timezone.make_aware(datetime.combine(start_date, datetime.min.time()), timezone.get_default_timezone()),
-            duration = duration,
-            host_country = self.host_country,
-            category = category
-        )
+    def create_investment(self, holder, principal, rate, start_date, duration, category,
+                          host_country=None, description=''):
+        """Put `principal` from this account into a fixed-term investment."""
+        return Investment.open(
+            savings_account=self, holder=holder, principal=principal, rate=rate, start_date=start_date,
+            duration=duration, category=category, host_country=host_country or self.host_country,
+            description=description)
 
-        InvestmentTransaction.objects.create(
-            user = self.owner,
-            investment = investment,
-            amount = principal,
-            description = f'Funds from {self.holder} on {start_date}',
-            timestamp = timezone.make_aware(datetime.combine(start_date, datetime.min.time()), timezone.get_default_timezone()),
-            transaction_type = 'CR'
-        )
-
-        self.value -= principal
-        self.save()
-
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = principal,
-            description = f'Funds to {investment.holder} on {start_date}',
-            timestamp = start_date,
-            transaction_type = 'DR'
-        )
-    
     def create_stock(self, holder, units, unit_cost, unit_price, date_bought, stock_type,
                      host_country=None, description=''):
         """Buy a stock holding with money from this account, at `unit_cost` a unit."""
@@ -250,111 +224,111 @@ class Investment(models.Model):
         if self.due_in_days() <= 0:
             return self.roi()
         return self.daily_roi() * (self.duration - self.due_in_days())
-    
-    def rollover(self, rate, start_date, duration, option, adjusted_amount, savings_account=None):
-        """Rollover
-        a. Deactivate current investment
-        b. Create a new investment
-        c. Create a new transaction
-        """
 
-        description1 = 'Principal and interest reinvested'
-        description2 = f'Interest from {self}'
-            
-        amount1 = self.principal
-        amount2 =  self.present_roi() + Money(adjusted_amount, amount1.currency)
+    DUE_SOON_DAYS = 30
 
-        self.is_active = False # deactivate investment
-        self.save()
-            
-        if option == 'PI':
-            
-            Investment.objects.create( # create a new investment
-                owner=self.owner,
-                holder=self.holder,
-                principal=amount1 + amount2,
-                rate=rate,
-                start_date=start_date,
-                duration=duration,
-                host_country=self.host_country,
-                category=self.category
-            )
+    def is_due_soon(self) -> bool:
+        return self.is_active and 0 < self.due_in_days() <= self.DUE_SOON_DAYS
 
+    def needs_action(self) -> bool:
+        """Still open on or after its maturity date: roll it over or close it."""
+        return self.is_active and self.due_in_days() <= 0
+
+    def value_at_maturity(self) -> Money:
+        return self.principal + self.roi()
+
+    def ledger(self):
+        return list(self.investment_transactions.order_by('timestamp', 'pk'))
+
+    def closing_entry(self):
+        """The DR entry that closed it (terminated or rolled over), if any."""
+        return self.investment_transactions.filter(transaction_type='DR').order_by('-timestamp', '-pk').first()
+
+    def earned(self):
+        """Interest it earned: what it closed at less its principal. None while open."""
+        entry = self.closing_entry()
+        return entry.amount - self.principal if entry else None
+
+    @classmethod
+    def open(cls, savings_account, holder, principal, rate, start_date, duration, category, host_country,
+             description=''):
+        """Fund a new investment from savings. Entries are dated the start of `start_date`."""
+        if principal.currency != savings_account.value.currency:
+            raise ValueError(f'{savings_account.holder} holds {savings_account.value.currency}, '
+                             f'not {principal.currency}')
+        if principal.amount <= 0:
+            raise ValueError('Principal must be more than zero')
+        if savings_account.value < principal:
+            raise ValueError(f'Insufficient funds: {savings_account.holder} has {savings_account.value}')
+        timestamp = start_of_day(start_date)
+        with db_transaction.atomic():
+            investment = cls.objects.create(
+                owner=savings_account.owner, holder=holder, principal=principal, rate=rate,
+                start_date=start_date, duration=duration, host_country=host_country, category=category,
+                description=description)
             InvestmentTransaction.objects.create(
-                user=self.owner,
-                investment=self,
-                amount=amount1 + amount2,
-                description=description1,
-                timestamp=start_date,
-                transaction_type='CR'
-            )
-        
-        else:
-            description1 = 'Principal reinvested while the yield is dropped to savings'
-            
-            Investment.objects.create( # create a new investment
-                owner=self.owner,
-                holder=self.holder,
-                principal=amount1,
-                rate=rate,
-                start_date=start_date,
-                duration=duration,
-                host_country=self.host_country,
-                category=self.category
-            )
-
-            InvestmentTransaction.objects.create(
-                user=self.owner,
-                investment=self,
-                amount=amount1,
-                description=description2,
-                timestamp=start_date,
-                transaction_type='CR'
-            )
-
-            # call up savings
-            savings_account.value += amount2
+                user=investment.owner, investment=investment, amount=principal, timestamp=timestamp,
+                transaction_type='CR', description=f'Invested from {savings_account.holder}')
+            savings_account.value -= principal
             savings_account.save()
-
             SavingsTransaction.objects.create(
-                user=self.owner,
-                savings=savings_account,
-                amount=amount2,
-                description=description2,
-                timestamp=start_date,
-                transaction_type='CR'
-            )
-        
+                user=investment.owner, savings=savings_account, amount=principal, timestamp=timestamp,
+                transaction_type='DR', description=f'Invested in {holder} ({category}, {duration} days)')
+        return investment
+
+    def _check_open(self):
+        if not self.is_active:
+            raise ValueError('This investment is already closed')
+
+    def rollover(self, start_date, rate, duration, interest: Money, reinvest_interest=True, savings_account=None):
+        """Close this term and start the next one on `start_date`. This one closes with a DR
+        of principal + `interest` (so the interest counts as earned); the new term opens with
+        a CR of its principal: principal + interest if reinvested, otherwise just the principal
+        while the interest is paid into `savings_account`. Returns the new investment."""
+        self._check_open()
+        if interest.amount < 0:
+            raise ValueError('Interest cannot be negative')
+        if not reinvest_interest and savings_account is None:
+            raise ValueError('Choose the savings account the interest is paid into')
+        timestamp = start_of_day(start_date)
+        new_principal = self.principal + interest if reinvest_interest else self.principal
+        with db_transaction.atomic():
+            self.is_active = False
+            self.save()
+            InvestmentTransaction.objects.create(
+                user=self.owner, investment=self, amount=self.principal + interest, timestamp=timestamp,
+                transaction_type='DR', description=f'Rolled over on {start_date}: principal and {interest} interest')
+            new = Investment.objects.create(
+                owner=self.owner, holder=self.holder, principal=new_principal, rate=rate, start_date=start_date,
+                duration=duration, host_country=self.host_country, category=self.category,
+                description=self.description)
+            InvestmentTransaction.objects.create(
+                user=self.owner, investment=new, amount=new_principal, timestamp=timestamp, transaction_type='CR',
+                description=('Principal and interest rolled over' if reinvest_interest
+                             else 'Principal rolled over; interest paid to savings'))
+            if not reinvest_interest and interest.amount:
+                savings_account.value += interest
+                savings_account.save()
+                SavingsTransaction.objects.create(
+                    user=self.owner, savings=savings_account, amount=interest, timestamp=timestamp,
+                    transaction_type='CR', description=f'Interest from {self.holder} ({self.category})')
+        return new
+
     def terminate(self, amount, savings, timestamp):
-        """
-        Terminate
-        a. Deactivate current investment
-        b. Move funds to savings account
-        c. Create new transaction
-        """
-        self.is_active = False
-        self.save()
-
-        InvestmentTransaction.objects.create(
-            user=self.owner,
-            investment=self,
-            amount=amount,
-            description="Terminated investment",
-            timestamp=timestamp,
-            transaction_type='DR'
-        )
-
-        savings.value += amount
-        savings.save()
-
-        SavingsTransaction.objects.create(
-            user=self.owner,
-            savings=savings,
-            amount=amount,
-            description="investment proceed",
-            timestamp=timestamp,
-            transaction_type='CR'
-        )
+        """Close the investment, paying `amount` (principal plus interest, or less after a
+        penalty) into savings."""
+        self._check_open()
+        with db_transaction.atomic():
+            self.is_active = False
+            self.save()
+            InvestmentTransaction.objects.create(
+                user=self.owner, investment=self, amount=amount, timestamp=timestamp, transaction_type='DR',
+                description=f'Closed: paid into {savings.holder}')
+            savings.value += amount
+            savings.save()
+            SavingsTransaction.objects.create(
+                user=self.owner, savings=savings, amount=amount, timestamp=timestamp, transaction_type='CR',
+                description=f'Proceeds of {self.holder} ({self.category})')
 
     def update_holders(self):
         # get all holders in savings

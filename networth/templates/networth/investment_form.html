@@ -2,25 +2,49 @@
 {% load crispy_forms_tags %}
 
 {% block content %}
-<div class="container mt-3">
-    
-    <div class="row justify-content-center align-items-center vh-100">
-        <div class="col-sm-6">
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-md-8 col-lg-6">
+            <h3>{{title|default:"Investment"}}</h3>
+            {% if explanation %}<p class="text-muted">{{explanation}}</p>{% endif %}
+
+            {% if investment %}
+            <h5 class="text-muted">{{investment.holder}} <small>{{investment.category}} · {{investment.host_country}}</small></h5>
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item">Principal <span class="float-right font-weight-bold">{{investment.principal}}</span></li>
+                <li class="list-group-item">Rate and term <span class="float-right">{{investment.rate}}% for {{investment.duration}} days</span></li>
+                <li class="list-group-item">Matures <span class="float-right">{{investment.maturity|date:"Y-m-d"}}</span></li>
+                <li class="list-group-item">Interest so far <span class="float-right">{{investment.present_roi}}</span></li>
+            </ul>
+            {% endif %}
+
             <form class="mt-3" action="" method="post">
                 {% csrf_token %}
-                <legend>{% if is_update %} Update {% else %} Create New {% endif %} Investment</legend>
                 <hr>
                 {{form|crispy}}
                 <div class="m-2">
-                    <button class="btn btn-outline-dark" type="submit">Submit</button>
-                    <a class="btn btn-outline-dark float-right" href="{% url 'networth-investment-detail' view.kwargs.pk %}">Back</a>
+                    <button class="btn {% if danger %}btn-danger{% else %}btn-dark{% endif %}" type="submit">{% if danger %}{{title}}{% else %}Save{% endif %}</button>
+                    <a class="btn btn-outline-dark float-right" href="{{cancel_url}}">Cancel</a>
                 </div>
             </form>
         </div>
-        
     </div>
-    
 </div>
 
- 
+{% if form.option %}
+<script>
+    // The savings account only matters when the interest is paid out
+    (function () {
+        var account = document.getElementById('div_id_savings_account');
+        var radios = document.querySelectorAll('input[name="option"]');
+        if (!account || !radios.length) return;
+        function update() {
+            var picked = document.querySelector('input[name="option"]:checked');
+            account.style.display = picked && picked.value === 'PO' ? '' : 'none';
+        }
+        radios.forEach(function (r) { r.addEventListener('change', update); });
+        update();
+    })();
+</script>
+{% endif %}
 {% endblock %}

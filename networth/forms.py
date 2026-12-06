@@ -160,110 +160,159 @@ class ConversionForm(forms.Form):
         return cleaned_data
 
 
+INVESTMENT_CATEGORIES = [('GIC', 'GIC'), ('FD', 'Fixed Deposit'), ('TB', 'Treasury Bills'), ('CP', 'Commercial Paper')]
+
+
+def investment_widgets(user, current_category=None):
+    """Holder suggestions from the user's investments, and category choices that keep any
+    category already in use."""
+    investments = Investment.objects.filter(owner=user)
+    holders = set(investments.values_list('holder', flat=True))
+    preference = Preference.objects.filter(user=user).first()
+    if preference and preference.investment_holders:
+        holders |= set(preference.investment_holders)
+    known = {code for code, _ in INVESTMENT_CATEGORIES}
+    extra = (set(investments.values_list('category', flat=True)) | {current_category}) - known - {None, ''}
+    choices = INVESTMENT_CATEGORIES + [(c, c) for c in sorted(extra)]
+    return DatalistWidget(choices=[(h, h) for h in sorted(holders) if h]), choices
+
+
 class InvestmentCreateForm(forms.ModelForm):
-
-    holder = forms.CharField(widget=DatalistWidget(), label='Holder')
-
-    start_date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date'}))
-
-
-    category = forms.CharField(widget=forms.Select(
-        choices=OptionChoices.get_options().get('categories'))) # OptionChoices.get_options().networth_options['categories']
+    """Put money from savings into a fixed-term investment."""
+    savings_account = AccountChoiceField(queryset=Saving.objects.none(), label='Paid from')
+    start_date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), initial=datetime.date.today)
+    category = forms.ChoiceField(choices=())
 
     class Meta:
         model = Investment
-        fields = ['holder', 'principal', 'rate', 'start_date',
-                  'duration', 'host_country', 'category', 'description']
+        fields = ['holder', 'category', 'savings_account', 'principal', 'rate', 'start_date', 'duration',
+                  'host_country', 'description']
+        labels = {'holder': 'Bank or institution', 'rate': 'Rate (% a year)', 'duration': 'Term (days)'}
+        help_texts = {'duration': 'E.g. 365 for a year, 91 for three months.'}
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        self.user = kwargs.pop('user', None)
+        self.user = kwargs.pop('user')
+        savings_account = kwargs.pop('savings_account', None)
         super().__init__(*args, **kwargs)
-
-        if self.pk:
-            self.savings_account = Saving.objects.get(pk=self.pk)
-
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            self.fields['holder'].widget.choices = [(holder, holder) for holder in preference.investment_holders]
-            self.fields['holder'].help_text = "Select from the list or type a new holder"
+        self.fields['savings_account'].queryset = Saving.objects.filter(owner=self.user).order_by('value_currency', 'holder')
+        self.fields['holder'].widget, self.fields['category'].choices = investment_widgets(self.user)
+        self.fields['description'].required = False
+        if savings_account is not None:
+            # The view swaps in its own location field, so preset through `initial`
+            self.initial.setdefault('savings_account', savings_account.pk)
+            self.initial.setdefault('principal', [None, str(savings_account.value.currency)])
+            self.initial.setdefault('host_country', savings_account.host_country)
 
     def clean(self):
-        if self.savings_account.value.currency != self.cleaned_data['principal'].currency:
-            raise ValidationError("Currency cannot mismatch")
+        cleaned_data = super().clean()
+        principal, savings = cleaned_data.get('principal'), cleaned_data.get('savings_account')
+        rate, duration = cleaned_data.get('rate'), cleaned_data.get('duration')
+        if rate is not None and rate < 0:
+            self.add_error('rate', 'A rate cannot be negative.')
+        if duration is not None and duration <= 0:
+            self.add_error('duration', 'Enter a term of at least one day.')
+        if principal is None or savings is None:
+            return cleaned_data
+        if principal.amount <= 0:
+            self.add_error('principal', 'Enter a principal above zero.')
+        elif principal.currency != savings.value.currency:
+            self.add_error('savings_account', f'Choose an account in {principal.currency}.')
+        elif principal > savings.value:
+            self.add_error('savings_account', f'Insufficient funds: {savings.holder} has {savings.value}.')
+        return cleaned_data
 
-        if self.savings_account.value < self.cleaned_data['principal']:
-            raise ValidationError("Insufficient fund in saving account")
-        
+
 class InvestmentUpdateForm(forms.ModelForm):
-    
-    holder = forms.CharField(widget=forms.Select(choices=[(None, 'List is empty')])) #
-    
-    start_date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date'}))
-    
-    
-    category = forms.CharField(widget=forms.Select(
-        choices=OptionChoices.get_options().get('categories'))) # OptionChoices.get_options().networth_options['categories']
+    """Correct an investment's details. The principal only changes by rolling over."""
+    start_date = forms.DateField(widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}))
+    category = forms.ChoiceField(choices=())
 
     class Meta:
         model = Investment
-        fields = ['holder', 'rate', 'start_date',
-                  'duration', 'host_country', 'category', 'description']
+        fields = ['holder', 'category', 'rate', 'start_date', 'duration', 'host_country', 'description']
+        labels = {'holder': 'Bank or institution', 'rate': 'Rate (% a year)', 'duration': 'Term (days)'}
 
     def __init__(self, *args, **kwargs):
-        self.user = kwargs.pop('user', None)
+        self.user = kwargs.pop('user')
         super().__init__(*args, **kwargs)
-        
-        
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            holders = [(holder, holder) for holder in preference.investment_holders]
-            dynamic_choices = [(None, 'List of Holders')] + holders
-            self.fields['holder'].widget.choices = dynamic_choices
-            
-class InvestmentTerminationForm(forms.Form):
-    adjusted_amount = forms.DecimalField(
-        max_digits=12, decimal_places=2, initial=0.0, help_text='Amount to add or to deduct from accrued interest')
-    amount_type = forms.CharField(widget=forms.Select(choices=[('CR', 'CR'), ('DR', 'DR')]))
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(
-        attrs={'class': 'form-control'}))  # 'style': 'display:none'}), required=False)
-    timestamp = forms.DateTimeField(widget=forms.DateTimeInput(attrs={'type':'datetime-local'}), initial=timezone.now())
+        self.fields['holder'].widget, self.fields['category'].choices = investment_widgets(
+            self.user, self.instance.category)
+        self.fields['description'].required = False
+
+
+class InvestmentFormMixin:
+    """Forms for one investment: savings accounts are the owner's, in its currency."""
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
+        self.investment = kwargs.pop('investment')
+        user = kwargs.pop('user')
         super().__init__(*args, **kwargs)
+        self.currency = self.investment.principal.currency
+        self.accounts = Saving.objects.filter(owner=user, value_currency=self.currency).order_by('holder')
+        self.fields['savings_account'].queryset = self.accounts
+        self.fields['savings_account'].initial = self.accounts.first()
 
-        if self.pk:
-            investment = Investment.objects.get(pk=self.pk)
-            queryset = Saving.objects.filter(
-                value_currency=investment.principal.currency)
-            self.fields['savings_account'].queryset = queryset
+    def money(self, name):
+        value = self.cleaned_data[name]
+        if value < 0:
+            raise ValidationError('Cannot be negative.')
+        return Money(value, self.currency)
 
-class InvestmentRolloverForm(forms.Form):
 
-    option = forms.ChoiceField(choices=[("PI", "Principal & Interest"), (
-        "PO", "Principal only")], widget=forms.Select(attrs={'id': 'option_select_id'}))
-    start_date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date'}))
-    rate = forms.FloatField()
-    duration = forms.IntegerField(min_value=0, max_value=32767,  # Match the max value of PositiveSmallIntegerField
+class InvestmentTerminationForm(InvestmentFormMixin, forms.Form):
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, label='Amount received')
+    savings_account = AccountChoiceField(queryset=Saving.objects.none(), label='Paid into')
+    timestamp = date_time_field()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        inv = self.investment
+        expected = inv.principal + inv.present_roi()
+        self.fields['amount'].initial = round(expected.amount, 2)
+        self.fields['amount'].help_text = (
+            f'Principal {inv.principal} plus interest so far {inv.present_roi()}. '
+            f'Change it to what was actually paid, e.g. after a penalty for closing early.')
+
+    def clean_amount(self):
+        return self.money('amount')
+
+
+class InvestmentRolloverForm(InvestmentFormMixin, forms.Form):
+    interest = forms.DecimalField(max_digits=12, decimal_places=2, label='Interest earned this term')
+    option = forms.ChoiceField(widget=forms.RadioSelect, initial='PI', label='The interest', choices=[
+        ('PI', 'Reinvest it with the principal'), ('PO', 'Pay it into savings')])
+    savings_account = AccountChoiceField(queryset=Saving.objects.none(), label='Paid into', required=False,
+                                         help_text='Only used when the interest is paid into savings.')
+    start_date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), label='New term starts')
+    rate = forms.FloatField(label='New rate (% a year)', min_value=0)
+    duration = forms.IntegerField(label='New term (days)', min_value=1, max_value=32767,
                                   validators=[MaxValueValidator(32767)])
-    adjusted_amount = forms.DecimalField(
-        max_digits=12, decimal_places=2, initial=0.0, help_text='To normalize the real investment figures')
-    savings_account = forms.ModelChoiceField(queryset=Saving.objects.none(), required=False, widget=forms.Select(
-        attrs={'id': 'savings_account_id', 'class': 'form-control'}))  # 'style': 'display:none'}), required=False)
 
     def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
         super().__init__(*args, **kwargs)
+        inv = self.investment
+        self.fields['interest'].initial = round(inv.present_roi().amount, 2)
+        self.fields['interest'].help_text = (f'Worked out as {inv.present_roi()} at {inv.rate}%. '
+                                             f'Change it to what the bank actually paid.')
+        self.fields['start_date'].initial = inv.maturity()     # a bank rolls a term over on maturity
+        self.fields['rate'].initial = inv.rate
+        self.fields['duration'].initial = inv.duration
 
-        if self.pk:
-            inv = Investment.objects.get(pk=self.pk)
-            queryset = Saving.objects.filter(
-                value_currency=inv.principal.currency)
-            self.fields['savings_account'].queryset = queryset
+    def clean_interest(self):
+        return self.money('interest')
+
+    def clean_start_date(self):
+        start = self.cleaned_data['start_date']
+        if start <= self.investment.start_date:
+            raise ValidationError(f'The new term must start after {self.investment.start_date}.')
+        return start
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get('option') == 'PO' and not cleaned_data.get('savings_account'):
+            self.add_error('savings_account', 'Choose the account the interest is paid into.')
+        return cleaned_data
+
 
 class BusinessCreateForm(forms.ModelForm):
     """Start a business funded from one of the user's savings accounts."""

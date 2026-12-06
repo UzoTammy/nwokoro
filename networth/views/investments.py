@@ -1,9 +1,9 @@
 import datetime
 import decimal
-from zoneinfo import ZoneInfo
 
-from django.urls import reverse_lazy
+from django.urls import reverse
 from django.contrib import messages
+from django.shortcuts import get_object_or_404, redirect
 from django.views.generic import TemplateView, DetailView, UpdateView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
@@ -12,40 +12,47 @@ from djmoney.models.fields import Money
 from ..locations import LocationChoicesMixin
 from ..forms import InvestmentCreateForm, InvestmentUpdateForm, InvestmentRolloverForm, InvestmentTerminationForm
 from ..models import Saving, Investment, FinancialData
-from ..tools import get_assets_liabilities, exchange_rate, get_value, ytd_roi
+from ..tools import get_assets_liabilities, ytd_roi
+
+
+def detail_url(pk):
+    return reverse('networth-investment-detail', kwargs={'pk': pk})
 
 
 class InvestmentCreateView(LocationChoicesMixin, LoginRequiredMixin, FormView):
+    """Open an investment. Reached from the list, or from a savings account (`pk`), which is
+    then the account it is paid from."""
     form_class = InvestmentCreateForm
     template_name = 'networth/investment_form.html'
 
-    def get_success_url(self):
-        return reverse_lazy('networth-home')
+    def get_savings_account(self):
+        pk = self.kwargs.get('pk')
+        return get_object_or_404(Saving, pk=pk, owner=self.request.user) if pk else None
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        kwargs['user'] = self.request.user
+        kwargs.update(user=self.request.user, savings_account=self.get_savings_account())
         return kwargs
 
-    def form_valid(self, form):
-        form.cleaned_data['owner'] = self.request.user if self.request.user.is_staff else None
-        savings_account = Saving.objects.get(pk=self.kwargs['pk'])
-        start_date = form.cleaned_data['start_date']
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.update(title='New Investment', cancel_url=(
+            reverse('networth-saving-detail', kwargs={'pk': self.kwargs['pk']}) if self.kwargs.get('pk')
+            else reverse('investment-list')),
+            explanation='The principal comes out of the savings account you choose.')
+        return context
 
-        dt = datetime.datetime.combine(start_date, datetime.time.min)
-        tz = ZoneInfo("UTC")
-        aware_date = dt.replace(tzinfo=tz)
-        savings_account.create_investment(
-            holder=form.cleaned_data['holder'],
-            principal=form.cleaned_data['principal'],
-            rate=form.cleaned_data['rate'],
-            start_date=aware_date,
-            duration=form.cleaned_data['duration'],
-            category=form.cleaned_data['category'],
-        )
-        print(dt, aware_date)
-        messages.success(self.request, 'Investment created successfully !!!')
+    def get_success_url(self):
+        return detail_url(self.investment.pk)
+
+    def form_valid(self, form):
+        data = form.cleaned_data
+        self.investment = data['savings_account'].create_investment(
+            holder=data['holder'], principal=data['principal'], rate=data['rate'], start_date=data['start_date'],
+            duration=data['duration'], category=data['category'], host_country=data['host_country'],
+            description=data['description'])
+        messages.success(self.request, f'{self.investment.principal} invested with {self.investment.holder} '
+                                       f'until {self.investment.maturity()}.')
         return super().form_valid(form)
 
 
@@ -53,126 +60,165 @@ class InvestmentListView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
     template_name = 'networth/investment_list.html'
 
     def test_func(self):
-        if self.request.user.is_staff:
-            return True
-        return False
+        return self.request.user.is_staff
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        financial_data = FinancialData.objects.filter(owner=self.request.user)
+        user = self.request.user
+        financial_data = FinancialData.objects.filter(owner=user)
         if financial_data.exists():
-            fd = financial_data.latest('date')
-            context['fd'] = fd
+            context['fd'] = financial_data.latest('date')
 
-        investments = get_assets_liabilities(owner=self.request.user)['investments']
+        investments = sorted(get_assets_liabilities(owner=user)['investments'], key=lambda inv: inv.maturity())
+        context['investments'] = investments
+        context['attention'] = [inv for inv in investments if inv.needs_action()]
+        context['to_usd_total'] = sum((inv.to_usd() for inv in investments), Money(0, 'USD'))
 
-        context['investments'] = sorted([investment for investment in investments], key=lambda x: x.maturity())
-        context['investment_count'] = investments.count()
-        context['investment_total'] = get_value(investments, 'investment')
-        context['to_usd_total'] = sum(investment.to_usd() for investment in investments)
+        # Per currency: principal, interest so far and value at maturity
+        by_currency = {}
+        for inv in investments:
+            currency = str(inv.principal.currency)
+            zero = Money(0, currency)
+            row = by_currency.setdefault(currency, {'principal': zero, 'interest': zero, 'at_maturity': zero})
+            row['principal'] += inv.principal
+            row['interest'] += inv.present_roi()
+            row['at_maturity'] += inv.value_at_maturity()
+        context['by_currency'] = sorted(by_currency.items())
 
-        holders = investments.values_list('holder', flat=True).distinct()
-        investments_summary = list()
-        for holder in holders:
-            value = decimal.Decimal('0')
-            qs = investments.filter(holder=holder)
-            for obj in qs:
-                if obj.principal.currency != 'USD':
-                    value += obj.principal.amount / exchange_rate(obj.principal.currency)[0].amount
-                else:
-                    value += obj.principal.amount
-            investments_summary.append({
-                'holder': obj.holder,
-                'value': Money(value, 'USD'),
-            })
-        context['investments_summary'] = investments_summary
+        # Per institution: USD principal, principal-weighted rate, next maturity
+        by_holder = {}
+        for inv in investments:
+            by_holder.setdefault(inv.holder, []).append(inv)
+        holders = []
+        for holder, group in by_holder.items():
+            weights = [inv.to_usd().amount for inv in group]
+            total = sum(weights)
+            rate = (sum(decimal.Decimal(str(inv.rate)) * w for inv, w in zip(group, weights)) / total
+                    if total else decimal.Decimal(str(group[0].rate)))
+            holders.append({'holder': holder, 'count': len(group), 'usd': Money(total, 'USD'),
+                            'rate': round(rate, 2), 'next': min(inv.maturity() for inv in group)})
+        context['by_holder'] = sorted(holders, key=lambda h: -h['usd'].amount)
 
-        # Holders with more than one investment: principal-weighted (USD) rate and nearest maturity
-        holder_rates = list()
-        for holder in holders:
-            qs = list(investments.filter(holder=holder))
-            if len(qs) < 2:
-                continue
-            weights = [obj.to_usd().amount for obj in qs]
-            total_weight = sum(weights)
-            if total_weight:
-                rate = sum(decimal.Decimal(str(obj.rate)) * w for obj, w in zip(qs, weights)) / total_weight
-            else:
-                rate = decimal.Decimal(str(sum(obj.rate for obj in qs) / len(qs)))
-            nearest = min(qs, key=lambda x: x.maturity())
-            holder_rates.append({
-                'holder': holder,
-                'count': len(qs),
-                'rate': round(rate, 2),
-                'maturity': nearest.maturity(),
-                'due_in_days': nearest.due_in_days(),
-            })
-        context['holder_rates'] = sorted(holder_rates, key=lambda x: x['maturity'])
+        year = datetime.date.today().year
+        context['year'] = year
+        context['year_roi'] = {k: v for k, v in ytd_roi(user, year).items() if v['principal'].amount > 0}
+        context['closed'] = [
+            {'investment': inv, 'entry': inv.closing_entry(), 'earned': inv.earned()}
+            for inv in Investment.objects.filter(owner=user, is_active=False,
+                                                 investment_transactions__transaction_type='DR',
+                                                 investment_transactions__timestamp__year=year).distinct()
+        ]
+        context['closed'].sort(key=lambda row: row['entry'].timestamp, reverse=True)
+        return context
 
-        context['year_roi'] = ytd_roi(self.request.user, datetime.date.today().year)
 
+class OwnedInvestmentMixin:
+    """For views on one investment (`pk`): only the owner's is found; anyone else gets a 404.
+    Actions are refused once it is closed."""
+    title = explanation = ''
+    danger = False
+
+    def get_investment(self):
+        if not hasattr(self, '_investment'):
+            self._investment = get_object_or_404(Investment, pk=self.kwargs['pk'], owner=self.request.user)
+        return self._investment
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated and not self.get_investment().is_active:
+            messages.error(request, 'This investment is already closed.')
+            return redirect(detail_url(self.kwargs['pk']))
+        return super().dispatch(request, *args, **kwargs)
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs.update(investment=self.get_investment(), user=self.request.user)
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.update(title=self.title, explanation=self.explanation, danger=self.danger,
+                       investment=self.get_investment(), cancel_url=detail_url(self.kwargs['pk']))
         return context
 
 
 class InvestmentDetailView(LoginRequiredMixin, DetailView):
     model = Investment
 
-
-class InvestmentUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
-    model = Investment
-    success_url = reverse_lazy('networth-home')
-    form_class = InvestmentUpdateForm
+    def get_queryset(self):
+        return Investment.objects.filter(owner=self.request.user)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['is_update'] = True
+        context['ledger'] = self.object.ledger()
+        if not self.object.is_active:
+            context['closing_entry'] = self.object.closing_entry()
+            context['earned'] = self.object.earned()
         return context
+
+
+class InvestmentUpdateView(LocationChoicesMixin, LoginRequiredMixin, UpdateView):
+    model = Investment
+    form_class = InvestmentUpdateForm
+    template_name = 'networth/investment_form.html'
+
+    def get_queryset(self):
+        return Investment.objects.filter(owner=self.request.user)
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs['user'] = self.request.user
         return kwargs
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.update(title='Edit Details', investment=self.object, cancel_url=detail_url(self.object.pk),
+                       explanation='For corrections. To start a new term, roll it over instead.')
+        return context
 
-class InvestmentRolloverView(LoginRequiredMixin, FormView):
-    form_class = InvestmentRolloverForm
-    success_url = reverse_lazy('networth-home')
-    template_name = 'networth/rollover_form.html'
-
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        pk = self.kwargs.get('pk')
-        kwargs['pk'] = pk
-        return kwargs
+    def get_success_url(self):
+        return detail_url(self.object.pk)
 
     def form_valid(self, form):
-        inv = Investment.objects.get(pk=self.kwargs['pk'])
-        inv.rollover(
-            form.cleaned_data['rate'],
-            form.cleaned_data['start_date'],
-            form.cleaned_data['duration'],
-            form.cleaned_data['option'],
-            form.cleaned_data['adjusted_amount'],
-            form.cleaned_data['savings_account'],
-        )
+        messages.success(self.request, f'{form.instance.holder} updated.')
         return super().form_valid(form)
 
 
-class InvestmentTerminationView(LoginRequiredMixin, FormView):
-    form_class = InvestmentTerminationForm
-    success_url = reverse_lazy('networth-home')
-    template_name = 'networth/terminate_form.html'
+class InvestmentRolloverView(LoginRequiredMixin, OwnedInvestmentMixin, FormView):
+    form_class = InvestmentRolloverForm
+    template_name = 'networth/investment_form.html'
+    title = 'Roll Over'
+    explanation = ('Closes this term, counting its interest as earned, and starts a new one with the '
+                   'same institution.')
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        pk = self.kwargs.get('pk')
-        kwargs['pk'] = pk
-        return kwargs
+    def get_success_url(self):
+        return detail_url(self.new.pk)
 
     def form_valid(self, form):
-        inv = Investment.objects.get(pk=self.kwargs['pk'])
-        adjuster = -1 if form.cleaned_data['amount_type'] == 'DR' else 1
-        amount = inv.principal + inv.roi() + Money(adjuster * form.cleaned_data['adjusted_amount'], inv.principal.currency)
-        inv.terminate(amount, form.cleaned_data['savings_account'], form.cleaned_data['timestamp'])
-        messages.success(self.request, "Investment dropped into savings successfully")
+        data = form.cleaned_data
+        reinvest = data['option'] == 'PI'
+        self.new = self.get_investment().rollover(
+            data['start_date'], data['rate'], data['duration'], data['interest'], reinvest_interest=reinvest,
+            savings_account=None if reinvest else data['savings_account'])
+        paid = '' if reinvest else f", interest of {data['interest']} paid into {data['savings_account'].holder}"
+        messages.success(self.request, f'Rolled over: {self.new.principal} at {self.new.rate}% '
+                                       f'until {self.new.maturity()}{paid}.')
+        return super().form_valid(form)
+
+
+class InvestmentTerminationView(LoginRequiredMixin, OwnedInvestmentMixin, FormView):
+    form_class = InvestmentTerminationForm
+    template_name = 'networth/investment_form.html'
+    title = 'Close Investment'
+    explanation = 'Pays the money into savings and closes the investment. Use this at maturity or to cash out early.'
+    danger = True
+
+    def get_success_url(self):
+        return detail_url(self.kwargs['pk'])
+
+    def form_valid(self, form):
+        data = form.cleaned_data
+        investment = self.get_investment()
+        investment.terminate(data['amount'], data['savings_account'], data['timestamp'])
+        messages.success(self.request, f"{investment.holder} closed: {data['amount']} paid into "
+                                       f"{data['savings_account'].holder}, earning {investment.earned()}.")
         return super().form_valid(form)
