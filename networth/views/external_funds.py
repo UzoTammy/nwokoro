@@ -1,7 +1,8 @@
 import datetime
 
-from django.shortcuts import redirect
-from django.urls import reverse_lazy, reverse
+from django.db import transaction as db_transaction
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 from django.contrib import messages
 from django.views.generic import ListView, FormView
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -9,7 +10,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from djmoney.models.fields import Money
 
 from ..forms import RewardFundForm, InjectFundForm
-from ..models import Saving, RewardFund, InjectFund, FinancialData
+from ..models import Saving, RewardFund, FinancialData
 from ..tools import exchange_rate
 
 
@@ -58,6 +59,9 @@ class ExternalFundHome(LoginRequiredMixin, ListView):
     model = Saving
     template_name = 'networth/external_fund.html'
 
+    def get_queryset(self):
+        return Saving.objects.filter(owner=self.request.user).order_by('value_currency', 'holder')
+
     def post(self, request, *args, **kwargs):
         if not ('radioAction' in request.POST and 'radioSaving' in request.POST):
             messages.info(request, "You must choose Action to take and Saving Account to proceed")
@@ -72,48 +76,51 @@ class ExternalFundHome(LoginRequiredMixin, ListView):
         return redirect(reverse_url)
 
 
-class RewardFundView(LoginRequiredMixin, FormView):
-    model = RewardFund
-    success_url = reverse_lazy('networth-external-fund-home')
-    form_class = RewardFundForm
-    template_name = 'networth/reward_form.html'
+class AccountMoveView(LoginRequiredMixin, FormView):
+    """Money into or out of one of the user's accounts (`pk`) from outside the portfolio.
+    Another user's account is not found."""
+    template_name = 'networth/saving_form.html'
+    title = explanation = verb = ''
+
+    def get_account(self):
+        if not hasattr(self, '_account'):
+            self._account = get_object_or_404(Saving, pk=self.kwargs['pk'], owner=self.request.user)
+        return self._account
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
+        kwargs['account'] = self.get_account()
         return kwargs
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['account_value'] = Saving.objects.get(pk=self.kwargs['pk']).value
+        context.update(title=self.title, explanation=self.explanation, account=self.get_account())
         return context
 
-    def form_valid(self, form):
-        form.instance.savings_account = Saving.objects.get(pk=self.kwargs['pk'])
-        form.instance.owner = form.instance.savings_account.owner
-        form.instance.savings_transaction()
-        messages.success(self.request, 'Fund withdrawal is successfully !!!')
-        form.instance.save()
-        return super().form_valid(form)
-
-
-class InjectFundView(LoginRequiredMixin, FormView):
-    model = InjectFund
-    success_url = reverse_lazy('networth-external-fund-home')
-    form_class = InjectFundForm
-    template_name = 'networth/inject_form.html'
-
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs['pk'] = self.kwargs.get('pk')
-        return kwargs
+    def get_success_url(self):
+        return reverse('networth-saving-detail', kwargs={'pk': self.get_account().pk})
 
     def form_valid(self, form):
-        form.instance.savings_account = Saving.objects.get(pk=self.kwargs['pk'])
+        account = self.get_account()
+        form.instance.savings_account = account
         form.instance.owner = self.request.user
-        form.instance.savings_transaction()
-        messages.success(self.request, 'Fund injection is successfully !!!')
-        form.instance.save()
+        with db_transaction.atomic():
+            form.instance.savings_transaction()
+            form.instance.save()
+        messages.success(self.request, f'{form.instance.amount} {self.verb} {account.holder}. '
+                                       f'Balance is now {account.value}.')
         return super().form_valid(form)
 
 
+class RewardFundView(AccountMoveView):
+    form_class = RewardFundForm
+    title = 'Take Out'
+    explanation = 'Money you spend or reward yourself with. It leaves your net worth.'
+    verb = 'taken out of'
+
+
+class InjectFundView(AccountMoveView):
+    form_class = InjectFundForm
+    title = 'Add Funds'
+    explanation = 'New money from outside your portfolio, such as salary or a gift. It grows your net worth.'
+    verb = 'added to'

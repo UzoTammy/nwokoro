@@ -1706,3 +1706,157 @@ class StockTradingTest(StockTestBase):
         self.assertRedirects(response, self.url('detail', stock))
         self.refresh(stock)
         self.assertEqual((stock.holder, stock.stock_type, stock.units), ('Maple Co', 'TFSA', 100))
+
+
+class SavingsTestBase(TestCase):
+    def setUp(self):
+        seed_exchange_rates()
+        self.owner = make_user()
+        self.other = make_user('other@example.com')
+        add_location(self.owner, 'NG', 'Nigeria')
+        self.cad = Saving.objects.create(owner=self.owner, holder='Scotia', category='TFSA', host_country='CA',
+                                         value=Money(1000, 'CAD'))
+        self.cad2 = Saving.objects.create(owner=self.owner, holder='RBC', category='Chequing', host_country='NG',
+                                          value=Money(200, 'CAD'))
+        self.ngn = Saving.objects.create(owner=self.owner, holder='GTB', category='Savings', host_country='NG',
+                                         value=Money(500000, 'NGN'))
+        self.theirs = Saving.objects.create(owner=self.other, holder='Theirs', host_country='CA',
+                                            value=Money(1000, 'CAD'))
+        self.client.force_login(self.owner)
+
+    def refresh(self, *accounts):
+        for account in accounts:
+            account.refresh_from_db()
+
+
+class SavingsOwnershipTest(SavingsTestBase):
+    """Only the owner's accounts are reachable or offered."""
+
+    def test_another_users_account_is_not_found(self):
+        for name in ('networth-saving-detail', 'networth-saving-update', 'networth-inject-fund',
+                     'networth-reward-fund'):
+            with self.subTest(page=name):
+                url = reverse(name, args=[self.theirs.pk])
+                self.assertEqual(self.client.get(url).status_code, 404)
+                if name != 'networth-saving-detail':
+                    self.assertEqual(self.client.post(url, {}).status_code, 404)
+
+    def test_fund_flow_lists_only_own_accounts(self):
+        accounts = self.client.get(reverse('networth-external-fund-home')).context['object_list']
+        self.assertNotIn(self.theirs, accounts)
+        self.assertEqual(len(accounts), 3)
+
+    def test_transfer_and_convert_offer_only_own_accounts(self):
+        for name in ('saving-counter-transfer', 'saving-conversion'):
+            with self.subTest(page=name):
+                form = self.client.get(reverse(name) + f'?from={self.theirs.pk}').context['form']
+                for field in form.fields.values():
+                    if hasattr(field, 'queryset'):
+                        self.assertNotIn(self.theirs, field.queryset)
+                self.assertNotIn('donor_account', form.initial)
+                self.assertNotIn('source_account', form.initial)
+
+        response = self.client.post(reverse('saving-counter-transfer'), {
+            'donor_account': self.theirs.pk, 'receiver_account': self.cad.pk, 'amount': '10',
+            'date': '2026-12-01T10:00'})
+        self.assertIn('donor_account', response.context['form'].errors)
+        self.refresh(self.theirs)
+        self.assertEqual(self.theirs.value, Money(1000, 'CAD'))
+
+
+class SavingsPagesTest(SavingsTestBase):
+
+    def test_open_an_account(self):
+        response = self.client.post(reverse('networth-saving-create'), {
+            'holder': 'Tangerine', 'category': 'Savings', 'value_0': '300', 'value_1': 'CAD',
+            'date': '2026-12-01', 'host_country': 'CA'})
+        account = Saving.objects.get(holder='Tangerine')
+        self.assertRedirects(response, reverse('networth-saving-detail', args=[account.pk]))
+        self.assertEqual((account.owner, account.value), (self.owner, Money(300, 'CAD')))
+
+    def test_edit_keeps_the_balance(self):
+        url = reverse('networth-saving-update', args=[self.cad.pk])
+        response = self.client.post(url, {'holder': 'Scotiabank', 'category': 'TFSA', 'date': '2020-01-01',
+                                          'host_country': 'NG', 'value_0': '9', 'value_1': 'CAD'})
+        self.assertRedirects(response, reverse('networth-saving-detail', args=[self.cad.pk]))
+        self.refresh(self.cad)
+        self.assertEqual((self.cad.holder, self.cad.host_country, self.cad.value),
+                         ('Scotiabank', 'NG', Money(1000, 'CAD')))
+
+    def test_detail_shows_running_balance_and_this_years_flows(self):
+        self.client.post(reverse('networth-inject-fund', args=[self.cad.pk]),
+                         {'amount_0': '250', 'amount_1': 'CAD', 'date': timezone.now().strftime('%Y-%m-%dT%H:%M'),
+                          'description': 'Salary'})
+        self.client.post(reverse('networth-reward-fund', args=[self.cad.pk]),
+                         {'amount_0': '50', 'amount_1': 'CAD', 'date': timezone.now().strftime('%Y-%m-%dT%H:%M'),
+                          'description': 'Dinner'})
+        context = self.client.get(reverse('networth-saving-detail', args=[self.cad.pk])).context
+        self.assertEqual([row['balance'] for row in context['ledger']], [Money(1200, 'CAD'), Money(1250, 'CAD')])
+        self.assertEqual(context['flows'], {'in': Money(250, 'CAD'), 'out': Money(50, 'CAD')})
+
+    def test_list_totals_by_currency(self):
+        context = self.client.get(reverse('savings-list')).context
+        by_currency = dict(context['by_currency'])
+        self.assertEqual(by_currency['CAD']['balance'], Money(1200, 'CAD'))
+        self.assertEqual(by_currency['NGN']['balance'], Money(500000, 'NGN'))
+        self.assertEqual(len(context['savings']), 3)
+
+
+class SavingsMoneyTest(SavingsTestBase):
+
+    def test_add_funds_and_take_out(self):
+        url = reverse('networth-inject-fund', args=[self.cad.pk])
+        response = self.client.post(url, {'amount_0': '100', 'amount_1': 'CAD', 'date': '2026-12-01T10:00'})
+        self.assertRedirects(response, reverse('networth-saving-detail', args=[self.cad.pk]))
+        url = reverse('networth-reward-fund', args=[self.cad.pk])
+        self.assertIn('amount', self.client.post(url, {'amount_0': '1100.01', 'amount_1': 'CAD',
+                                                       'date': '2026-12-01T10:00'}).context['form'].errors)
+        self.client.post(url, {'amount_0': '1100', 'amount_1': 'CAD', 'date': '2026-12-01T10:00'})
+        self.refresh(self.cad)
+        self.assertEqual(self.cad.value, Money(0, 'CAD'))
+
+    def transfer(self, **overrides):
+        data = {'donor_account': self.cad.pk, 'receiver_account': self.cad2.pk, 'amount': '300',
+                'date': '2026-12-01T10:00'}
+        data.update(overrides)
+        return self.client.post(reverse('saving-counter-transfer'), data)
+
+    def test_transfer_between_locations_in_the_same_currency(self):
+        response = self.transfer()
+        self.assertRedirects(response, reverse('networth-saving-detail', args=[self.cad.pk]))
+        self.refresh(self.cad, self.cad2)
+        self.assertEqual((self.cad.value, self.cad2.value), (Money(700, 'CAD'), Money(500, 'CAD')))
+        entries = SavingsTransaction.objects.filter(savings__in=[self.cad, self.cad2])
+        self.assertEqual(sorted(e.description for e in entries), ['Transfer from Scotia', 'Transfer to RBC'])
+        self.assertTrue(all(timezone.is_aware(e.timestamp) for e in entries))
+
+    def test_transfer_refusals(self):
+        self.assertIn('receiver_account', self.transfer(receiver_account=self.ngn.pk).context['form'].errors)
+        self.assertIn('receiver_account', self.transfer(receiver_account=self.cad.pk).context['form'].errors)
+        self.assertIn('amount', self.transfer(amount='1000.01').context['form'].errors)
+        self.refresh(self.cad)
+        self.assertEqual(self.cad.value, Money(1000, 'CAD'))
+
+    def convert(self, **overrides):
+        data = {'source_account': self.cad.pk, 'receiver_account': self.ngn.pk, 'amount_0': '100',
+                'amount_1': 'CAD', 'exchange_rate_0': '1150', 'exchange_rate_1': 'NGN',
+                'timestamp': '2026-12-01T10:00'}
+        data.update(overrides)
+        return self.client.post(reverse('saving-conversion'), data)
+
+    def test_convert_by_amount_sent_or_received(self):
+        self.assertRedirects(self.convert(), reverse('networth-saving-detail', args=[self.cad.pk]))
+        self.refresh(self.cad, self.ngn)
+        self.assertEqual((self.cad.value, self.ngn.value), (Money(900, 'CAD'), Money(615000, 'NGN')))
+
+        self.convert(amount_0='23000', amount_1='NGN')          # what arrives: 20 CAD at 1150
+        self.refresh(self.cad, self.ngn)
+        self.assertEqual((self.cad.value, self.ngn.value), (Money(880, 'CAD'), Money(638000, 'NGN')))
+
+    def test_convert_refusals_are_field_errors(self):
+        self.assertIn('receiver_account', self.convert(receiver_account=self.cad2.pk).context['form'].errors)
+        self.assertIn('amount', self.convert(amount_0='2000').context['form'].errors)
+        response = self.convert(source_account='')                 # no crash on a missing account
+        self.assertIn('source_account', response.context['form'].errors)
+        self.refresh(self.cad)
+        self.assertEqual(self.cad.value, Money(1000, 'CAD'))

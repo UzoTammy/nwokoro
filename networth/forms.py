@@ -35,103 +35,131 @@ class DatalistWidget(forms.TextInput):
         return mark_safe(f'{input_html}<datalist id="{list_id}">{options}</datalist>')
 
 
+def date_time_field(label='Date'):
+    return forms.DateTimeField(label=label, initial=timezone.now,
+                               widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}))
+
+
+SAVINGS_CATEGORIES = ('Chequing', 'Savings', 'TFSA', 'RRSP', 'FHSA', 'Domiciliary', 'Fixed Deposit')
+
+
+def savings_suggestions(user):
+    """Datalist widgets suggesting the user's existing account holders and types."""
+    accounts = Saving.objects.filter(owner=user)
+    holders = set(accounts.values_list('holder', flat=True))
+    preference = Preference.objects.filter(user=user).first()
+    if preference and preference.savings_holders:
+        holders |= set(preference.savings_holders)
+    categories = set(accounts.values_list('category', flat=True)) | set(SAVINGS_CATEGORIES)
+    return (DatalistWidget(choices=[(h, h) for h in sorted(holders) if h]),
+            DatalistWidget(choices=[(c, c) for c in sorted(categories) if c]))
+
+
 class SavingForm(forms.ModelForm):
-
-    holder = forms.CharField(widget=DatalistWidget(), label='Holder')
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    category = forms.CharField(widget=forms.Select(
-        choices=OptionChoices.get_options()['categories']))
-
-    def __init__(self, *args, **kwargs):
-        self.user = kwargs.pop('user', None)
-        kwargs.pop('choices', None)
-        super().__init__(*args, **kwargs)
-
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            if preference.savings_holders:
-                choices = [(h, h) for h in preference.savings_holders]
-                self.fields['holder'].widget.choices = choices
-                self.fields['holder'].help_text = "Select from the list or type a new holder"
+    """Open a savings account with the balance it holds today."""
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), initial=datetime.date.today,
+                           label='Opened')
 
     class Meta:
         model = Saving
-        fields = ['holder', 'value', 'date', 'host_country', 'category']
-        
+        fields = ['holder', 'category', 'value', 'date', 'host_country', 'description']
+        labels = {'holder': 'Bank or institution', 'category': 'Account type', 'value': 'Current balance'}
+        help_texts = {'value': 'Its currency is the account\'s currency for good.',
+                      'category': 'E.g. Chequing, TFSA. Choose one or type your own.'}
+
+    def __init__(self, *args, **kwargs):
+        self.user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        self.fields['holder'].widget, self.fields['category'].widget = savings_suggestions(self.user)
+        self.fields['description'].required = False
+
+    def clean_value(self):
+        value = self.cleaned_data['value']
+        if value.amount < 0:
+            raise ValidationError('A balance cannot be negative.')
+        return value
+
+
 class SavingFormUpdate(forms.ModelForm):
-    holder = forms.CharField(widget=forms.Select(choices=()), label='Select Holder', required=False)
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    category = forms.CharField(widget=forms.Select(
-        choices=OptionChoices.get_options()['categories'])) #
-    
-    def __init__(self, *args, **kwargs):
-        self.user = kwargs.pop('user', None)
-        dynamic_choices = kwargs.pop('choices', [(None, 'List is empty')])  # Get dynamic choices from kwargs
-        super().__init__(*args, **kwargs)
-
-        if self.user:
-            preference = Preference.objects.get(user=self.user)
-            if preference.savings_holders:
-                dynamic_choices = [(None, 'List of Holders')] + [(holder, holder) for holder in preference.savings_holders]
-            
-            self.fields['holder'].widget.choices = dynamic_choices
-            self.fields['holder'].help_text = "If holder is not listed, type the holder below"
-    
+    """Edit an account's details. The balance only changes through money moving in or out."""
+    date = forms.DateField(widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}), label='Opened')
 
     class Meta:
         model = Saving
-        fields = ['holder', 'date', 'host_country', 'category']
+        fields = ['holder', 'category', 'date', 'host_country', 'description']
+        labels = {'holder': 'Bank or institution', 'category': 'Account type'}
+
+    def __init__(self, *args, **kwargs):
+        self.user = kwargs.pop('user')
+        super().__init__(*args, **kwargs)
+        self.fields['holder'].widget, self.fields['category'].widget = savings_suggestions(self.user)
+        self.fields['description'].required = False
+
+
+class AccountChoiceField(forms.ModelChoiceField):
+    """A savings account, shown by holder, type and balance."""
+
+    def label_from_instance(self, obj):
+        return f'{obj.holder} · {obj.category} ({obj.value})'
+
 
 class ConversionForm(forms.Form):
-    CURRENCIES = [('NGN', 'NGN'), ('USD', 'USD'), ('CAD', 'CAD')]
-
-    source_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))
-    receiver_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))
-    exchange_rate = MoneyField(decimal_places=2, min_value=1, default_currency='NGN')
-    amount = MoneyField(decimal_places=2)
+    """Change money from one account into another account's currency."""
+    source_account = AccountChoiceField(queryset=Saving.objects.none(), label='From')
+    receiver_account = AccountChoiceField(queryset=Saving.objects.none(), label='To')
+    amount = MoneyField(decimal_places=2, help_text='In either account\'s currency: what leaves the first '
+                                                    'account, or what arrives in the second.')
+    exchange_rate = MoneyField(decimal_places=2, min_value=Decimal('0.01'),
+                               help_text='How much of one currency one unit of the other buys, '
+                                         'e.g. NGN 1,150 for one CAD.')
+    timestamp = date_time_field()
 
     def __init__(self, *args, **kwargs):
-        self.username = kwargs.pop('username', None)
+        user = kwargs.pop('user')
+        source = kwargs.pop('source', None)
         super().__init__(*args, **kwargs)
+        queryset = Saving.objects.filter(owner=user).order_by('value_currency', 'holder')
+        self.fields['source_account'].queryset = queryset
+        self.fields['receiver_account'].queryset = queryset
+        if source is not None:
+            self.initial.setdefault('source_account', source.pk)
+            self.initial.setdefault('amount', [None, str(source.value.currency)])
 
-        if self.username:
-            owner = User.objects.get(username=self.username)
-            queryset = Saving.objects.filter(owner=owner)
-            self.fields['source_account'].queryset = queryset
-            self.fields['receiver_account'].queryset = queryset
-
-              
     def clean(self):
-        source_currency = self.cleaned_data["source_account"].value.currency
-        receiver_currency = self.cleaned_data["receiver_account"].value.currency
+        cleaned_data = super().clean()
+        source, receiver = cleaned_data.get('source_account'), cleaned_data.get('receiver_account')
+        amount, rate = cleaned_data.get('amount'), cleaned_data.get('exchange_rate')
+        if None in (source, receiver, amount, rate):
+            return cleaned_data       # the field errors already say what is missing
 
-        if self.cleaned_data.get("source_account") == self.cleaned_data.get("receiver_account"):
-            raise ValidationError("Conversion is not necessary for same savings account")
-        
-        if source_currency == receiver_currency:
-            raise ValidationError("Source account currency must differ from receiver account currency")
-        
-        if not (self.cleaned_data['amount'].currency == source_currency or self.cleaned_data['amount'].currency == receiver_currency):
-            raise ValidationError(f"Currency must either be {source_currency} or {receiver_currency}")
-        
-        if not (self.cleaned_data['exchange_rate'].currency == source_currency or self.cleaned_data['exchange_rate'].currency == receiver_currency):
-            raise ValidationError(f"Currency must either be {source_currency} or {receiver_currency}")
-        
-        # normal will be exchange currency matching receicver currency
-        exchange_rate = self.cleaned_data['exchange_rate'].amount if self.cleaned_data['exchange_rate'].currency != source_currency else 1/self.cleaned_data['exchange_rate'].amount
-        
-        if self.cleaned_data['amount'].currency == source_currency:
-            converted_amount = Money(round(self.cleaned_data['amount'].amount * exchange_rate, 2), receiver_currency)
+        source_currency, receiver_currency = source.value.currency, receiver.value.currency
+        if source == receiver or source_currency == receiver_currency:
+            self.add_error('receiver_account', f'Choose an account in another currency than {source_currency}. '
+                                               f'To move money in the same currency, use Transfer.')
+            return cleaned_data
+        currencies = (source_currency, receiver_currency)
+        if amount.currency not in currencies:
+            self.add_error('amount', f'Enter it in {source_currency} or {receiver_currency}.')
+            return cleaned_data
+        if rate.currency not in currencies:
+            self.add_error('exchange_rate', f'Enter it in {source_currency} or {receiver_currency}.')
+            return cleaned_data
+
+        # How much receiver currency one unit of source currency buys
+        per_source = rate.amount if rate.currency == receiver_currency else 1 / rate.amount
+        if amount.currency == source_currency:
+            converted = Money(round(amount.amount * per_source, 2), receiver_currency)
         else:
-            converted_amount = self.cleaned_data['amount']
+            converted = amount
+            amount = Money(round(amount.amount / per_source, 2), source_currency)
 
-            # normalized amount MUST be in same currency with source currency
-            self.cleaned_data['amount'] = Money(round(self.cleaned_data['amount'].amount / exchange_rate, 2), source_currency)
-        self.cleaned_data['converted_amount'] = converted_amount
+        if amount > source.value:
+            self.add_error('amount', f'Insufficient funds: {source.holder} has {source.value} '
+                                     f'and this needs {amount}.')
+        cleaned_data['amount'], cleaned_data['converted_amount'] = amount, converted
+        return cleaned_data
 
-        if self.cleaned_data['amount'] > self.cleaned_data['source_account'].value:
-            raise ValidationError("Insufficient fund in source account")
-        
+
 class InvestmentCreateForm(forms.ModelForm):
 
     holder = forms.CharField(widget=DatalistWidget(), label='Holder')
@@ -291,11 +319,6 @@ class SavingsAccountField(forms.ModelChoiceField):
 
     def label_from_instance(self, obj):
         return f'{obj.holder} ({obj.value})'
-
-
-def date_time_field(label='Date'):
-    return forms.DateTimeField(label=label, initial=timezone.now,
-                               widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}))
 
 
 class FixedAssetCreateForm(forms.ModelForm):
@@ -1212,79 +1235,80 @@ class LiabilityReverseForm(LiabilityFormMixin, forms.Form):
                                   f'({timezone.localtime(self.entry.timestamp):%Y-%m-%d %H:%M}).')
         return timestamp
 
-class RewardFundForm(forms.ModelForm):
-    date = forms.DateTimeField(
-        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-        initial=timezone.now)
-    
-    def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        super().__init__(*args, **kwargs)
+class AccountMoveForm(forms.ModelForm):
+    """Money taken out of (RewardFund) or put into (InjectFund) one account, in its currency."""
+    date = date_time_field()
+    paying_out = False
 
-        if self.pk:
-            self.account = Saving.objects.filter(pk=self.pk)
-            self.fields['amount'].initial = Money(0.00, self.account.first().value.currency)
-            
+    def __init__(self, *args, **kwargs):
+        self.account = kwargs.pop('account')
+        super().__init__(*args, **kwargs)
+        currency = str(self.account.value.currency)
+        self.initial.setdefault('amount', [None, currency])
+        self.fields['amount'].help_text = f'In {currency}.'
+        self.fields['description'].required = False
+
+    def clean_amount(self):
+        amount = self.cleaned_data['amount']
+        if amount.currency != self.account.value.currency:
+            raise ValidationError(f'Enter it in {self.account.value.currency}, the account\'s currency.')
+        if amount.amount <= 0:
+            raise ValidationError('Enter an amount above zero.')
+        if self.paying_out and amount > self.account.value:
+            raise ValidationError(f'Insufficient funds: {self.account.holder} has {self.account.value}.')
+        return amount
+
+
+class RewardFundForm(AccountMoveForm):
+    paying_out = True
+
     class Meta:
         model = RewardFund
-        fields = ['date', 'amount', 'description']
+        fields = ['amount', 'date', 'description']
+        labels = {'description': 'What it was for'}
 
-    def clean_amount(self):
-        if self.cleaned_data['amount'].currency != self.account.first().value.currency:
-            raise ValidationError("Inconsistent currency error")
-        if self.cleaned_data['amount'] > self.account.first().value:
-            raise ValidationError("Insufficient fund error")
-        return self.cleaned_data['amount']
-        
-class InjectFundForm(forms.ModelForm):
-    date = forms.DateTimeField(
-        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}), initial=timezone.now)
-    
-    def __init__(self, *args, **kwargs):
-        self.pk = kwargs.pop('pk', None)
-        super().__init__(*args, **kwargs)
 
-        if self.pk:
-            self.account = Saving.objects.filter(pk=self.pk)
-            self.fields['amount'].initial = Money(0.00, self.account.first().value.currency)
-            
+class InjectFundForm(AccountMoveForm):
+
     class Meta:
         model = InjectFund
-        fields = ['date', 'amount', 'description']
+        fields = ['amount', 'date', 'description']
+        labels = {'description': 'Where it came from', 'amount': 'Amount received'}
 
-    def clean_amount(self):
-        if self.cleaned_data['amount'].currency != self.account.first().value.currency:
-            raise ValidationError("Inconsistent currency error")
-        return self.cleaned_data['amount']
 
 class SavingsCounterTransferForm(forms.Form):
-    receiver_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))
-    donor_account = forms.ModelChoiceField(queryset=Saving.objects.none(), widget=forms.Select(attrs={'class': 'form-control'}))
-    amount = forms.DecimalField(
-        max_digits=12, decimal_places=2, initial=0.0, help_text='Must not be greater than donor amount')
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-
+    """Move money between two accounts in the same currency."""
+    donor_account = AccountChoiceField(queryset=Saving.objects.none(), label='From')
+    receiver_account = AccountChoiceField(queryset=Saving.objects.none(), label='To')
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'),
+                                help_text='In the accounts\' currency.')
+    date = date_time_field()
 
     def __init__(self, *args, **kwargs):
-        self.username = kwargs.pop('username', None)
+        user = kwargs.pop('user')
+        source = kwargs.pop('source', None)
         super().__init__(*args, **kwargs)
-
-        if self.username:
-            owner = User.objects.get(username=self.username)
-            queryset = Saving.objects.filter(owner=owner)
-            self.fields['receiver_account'].queryset = queryset
-            self.fields['donor_account'].queryset = queryset
-        
+        queryset = Saving.objects.filter(owner=user).order_by('value_currency', 'holder')
+        self.fields['donor_account'].queryset = queryset
+        self.fields['receiver_account'].queryset = queryset
+        if source is not None:
+            self.initial.setdefault('donor_account', source.pk)
 
     def clean(self):
-        if self.cleaned_data['receiver_account'] == self.cleaned_data['donor_account']:
-            raise ValidationError(message='Both Accounts cannot be the same')
-        if self.cleaned_data['receiver_account'].value.currency != self.cleaned_data['donor_account'].value.currency:
-            raise ValidationError(message='Receiver and Donor Account currency must be the same')
-        if self.cleaned_data['receiver_account'].host_country != self.cleaned_data['donor_account'].host_country:
-            raise ValidationError(message='Host country of both accounts must be the same')
-        if self.cleaned_data['donor_account'].value.amount < self.cleaned_data['amount']:
-            raise ValidationError(message='Insufficient fund in Donor Account')
+        cleaned_data = super().clean()
+        donor, receiver, amount = (cleaned_data.get(k) for k in ('donor_account', 'receiver_account', 'amount'))
+        if None in (donor, receiver, amount):
+            return cleaned_data
+        if donor == receiver:
+            self.add_error('receiver_account', 'Choose a different account to move the money to.')
+        elif donor.value.currency != receiver.value.currency:
+            self.add_error('receiver_account', f'Choose an account in {donor.value.currency}. '
+                                               f'To change currency, use Convert.')
+        elif donor.value.amount < amount:
+            self.add_error('amount', f'Insufficient funds: {donor.holder} has {donor.value}.')
+        else:
+            cleaned_data['amount'] = Money(amount, donor.value.currency)
+        return cleaned_data
 
 
 class NetworthPreferenceForm(forms.ModelForm):

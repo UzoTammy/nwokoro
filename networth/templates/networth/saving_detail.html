@@ -1,69 +1,87 @@
 {% extends 'core/base.html' %}
-{% load custom_tag %}
 
 {% block content %}
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark fixed-top">
+<div class="container mt-4 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10">
+            <h3>{{object.holder}} <small class="text-muted">{{object.category}} · {{object.host_country}}</small></h3>
+            {% if object.description %}<p class="text-muted">{{object.description}}</p>{% endif %}
 
-    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNavAltMarkup"
-        aria-controls="navbarNavAltMarkup" aria-expanded="false" aria-label="Toggle navigation">
-        <span class="navbar-toggler-icon"></span>
-    </button>
-    <div class="collapse navbar-collapse" id="navbarNavAltMarkup">
-        <div class="navbar-nav mr-auto">
-            <a class="nav-link" href="{% url 'networth-saving-update' object.pk %}"><i
-                    class="fas fa-edit text-success"></i> Update <span class="sr-only">(current)</span></a>
-            <a class="nav-link" href="{% url 'networth-investment-create' object.pk %}"><i
-                    class="fas fa-percent text-success"></i> Invest</a>
-            <a class="nav-link" href="{% url 'networth-stock-create' object.pk %}"><i
-                    class="fas fa-cubes text-success"></i> Buy Stock</a>
-            <a class="nav-link" href="{% url 'networth-business-create' object.pk %}"><i
-                    class="fas fa-briefcase text-success"></i> Start Business</a>
-            <a class="nav-link" href="{% url 'networth-fixed-asset-create' object.pk %}"><i
-                    class="fas fa-sign text-success"></i> Buy Asset</a>
-        </div>
-        <div class="navbar-nav">
-            <a class="nav-link" href="{% url 'savings-list' %}"><i class="fa fa-times-circle text-danger"></i></a>
-        </div>
+            <div class="row">
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item">Balance<span class="float-right font-weight-bold">{{object.value}}</span></li>
+                        <li class="list-group-item">In USD<span class="float-right">{{object.to_usd}}</span></li>
+                        <li class="list-group-item">Opened<span class="float-right">{{object.date|date:"Y-m-d"}}</span></li>
+                        <li class="list-group-item">Location<span class="float-right">{{object.host_country}}</span></li>
+                    </ul>
+                </div>
+                <div class="col-md-6">
+                    <ul class="list-group list-group-flush">
+                        <li class="list-group-item list-group-item-light">{{year}} so far</li>
+                        <li class="list-group-item">Money in<span class="float-right text-success">{{flows.in}}</span></li>
+                        <li class="list-group-item">Money out<span class="float-right text-danger">{{flows.out}}</span></li>
+                    </ul>
+                </div>
+            </div>
 
-    </div>
-</nav>
+            <div class="my-3">
+                <div class="btn-group mr-2 mb-2" role="group" aria-label="Move money">
+                    <a class="btn btn-dark" href="{% url 'networth-inject-fund' object.pk %}">Add Funds</a>
+                    {% if object.value.amount > 0 %}
+                    <a class="btn btn-outline-dark" href="{% url 'networth-reward-fund' object.pk %}">Take Out</a>
+                    {% if same_currency %}<a class="btn btn-outline-dark" href="{% url 'saving-counter-transfer' %}?from={{object.pk}}">Transfer</a>{% endif %}
+                    {% if other_currency %}<a class="btn btn-outline-dark" href="{% url 'saving-conversion' %}?from={{object.pk}}">Convert</a>{% endif %}
+                    {% endif %}
+                </div>
+                <div class="btn-group mr-2 mb-2">
+                    <button type="button" class="btn btn-outline-dark dropdown-toggle" data-toggle="dropdown"
+                            aria-haspopup="true" aria-expanded="false">Put to work</button>
+                    <div class="dropdown-menu">
+                        <a class="dropdown-item" href="{% url 'networth-investment-create' object.pk %}"><i class="fas fa-percent fa-fw"></i> Invest</a>
+                        <a class="dropdown-item" href="{% url 'networth-stock-create' object.pk %}"><i class="fas fa-cubes fa-fw"></i> Buy stock</a>
+                        <a class="dropdown-item" href="{% url 'networth-business-create' object.pk %}"><i class="fas fa-briefcase fa-fw"></i> Start a business</a>
+                        <a class="dropdown-item" href="{% url 'networth-fixed-asset-create' object.pk %}"><i class="fas fa-home fa-fw"></i> Buy an asset</a>
+                        <div class="dropdown-divider"></div>
+                        <a class="dropdown-item" href="{% url 'networth-borrow-fund' object.pk %}"><i class="fas fa-hand-holding-usd fa-fw"></i> Borrow into this account</a>
+                    </div>
+                </div>
+                <a class="btn btn-outline-secondary mb-2" href="{% url 'networth-saving-update' object.pk %}">Edit Details</a>
+                <a class="btn btn-outline-dark float-right" href="{% url 'savings-list' %}">Back</a>
+            </div>
 
-
-<div class="container mt-5">
-    <div class="row justify-content-center align-items-center vh-100">
-        
-        <div class="col-sm-8">
-            <h4>Saving Account: {{object.holder}}</h4>
-            <ul class="list-group list-group-flush">
-                <li class="list-group-item">Holder<span class="float-right">{{object.holder}}</span></li>
-                <li class="list-group-item">Date<span class="float-right">{{object.date}}</span></li>
-                <li class="list-group-item">Host Country<span class="float-right">{{object.host_country}}</span></li>
-                <li class="list-group-item">Type<span class="float-right">{{object.category}}</span></li>
-                <li class="list-group-item">Balance<span class="float-right">{{object.value}}</span></li>
-                <hr>
-            </ul>
-            {% if transactions %}
-            <h4>Transaction history</h4>
-            <table class="table">
-                <thead>
-                    <tr>
-                        <th>Date</th>
-                        <th>Type</th>
-                        <th class="text-right">Amount</th>
-                        <th class="text-right">To USD</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for transaction in transactions %}
-                    <tr>
-                        <td>{{transaction.timestamp.date}}</td>
-                        <td>{{transaction.transaction_type}}</td>
-                        <td class="text-right">{{transaction.amount}}</td>
-                        <td class="text-right">{{transaction.amount|to_usd}}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+            <h5 class="mt-4">Transactions</h5>
+            {% if ledger %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Description</th>
+                            <th class="text-right">In</th>
+                            <th class="text-right">Out</th>
+                            <th class="text-right">Balance</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in ledger %}
+                        <tr>
+                            <td>{{row.entry.timestamp|date:"Y-m-d"}}</td>
+                            <td>{{row.entry.description|default:"—"}}</td>
+                            <td class="text-right text-success">{% if row.entry.transaction_type == 'CR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right text-danger">{% if row.entry.transaction_type == 'DR' %}{{row.entry.amount}}{% endif %}</td>
+                            <td class="text-right">{% if row.balance is not None %}{{row.balance}}{% else %}—{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="small text-muted">
+                {% if more_entries %}The latest {{ledger|length}} entries. <a href="{% url 'transaction-list' %}">All transactions</a>. {% endif %}
+                Each balance is worked back from today's balance.
+            </p>
+            {% else %}
+            <p class="font-italic">No transactions recorded yet.</p>
             {% endif %}
         </div>
     </div>

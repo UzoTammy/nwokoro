@@ -135,60 +135,73 @@ class Saving(models.Model):
             description=description, savings_account=self,
         )
 
-    def fund_transfer(self, donor, amount:Money, date):
-        self.value += amount
-        self.save()
-        donor.value -= amount
-        donor.save()
+    def fund_transfer(self, donor, amount: Money, when):
+        """Move `amount` into this account from `donor` (same currency). `when` is a
+        datetime, or a date (taken as the start of that day)."""
+        timestamp = as_aware_datetime(when)
+        with db_transaction.atomic():
+            self.value += amount
+            self.save()
+            donor.value -= amount
+            donor.save()
+            SavingsTransaction.objects.create(
+                user=self.owner, savings=self, amount=amount, timestamp=timestamp, transaction_type='CR',
+                description=f'Transfer from {donor.holder}')
+            SavingsTransaction.objects.create(
+                user=self.owner, savings=donor, amount=amount, timestamp=timestamp, transaction_type='DR',
+                description=f'Transfer to {self.holder}')
 
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = amount,
-            description = 'Received from another savings',
-            timestamp = datetime.combine(date, time()),
-            transaction_type = 'CR'
-        )
-
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = donor,
-            amount = amount,
-            description = 'Transfered to another savings',
-            timestamp = datetime.combine(date, time()),
-            transaction_type = 'DR'
-        )
-    
     def update_holders(self):
         # get all holders in savings
         holders = Saving.objects.filter(owner=self.owner).values_list('holder', flat=True).distinct()
         self.owner.preference.savings_holders = list(holders)
         self.owner.preference.save()
 
-    def convert_fund(self, receiver, amount: Money, converted_amount):
-        
-        self.value -= amount
-        self.save()
-        receiver.value += converted_amount
-        receiver.save()
+    def convert_fund(self, receiver, amount: Money, converted_amount: Money, when=None):
+        """Change `amount` from this account into `converted_amount` in `receiver`, an
+        account in another currency."""
+        timestamp = as_aware_datetime(when or timezone.now())
+        with db_transaction.atomic():
+            self.value -= amount
+            self.save()
+            receiver.value += converted_amount
+            receiver.save()
+            SavingsTransaction.objects.create(
+                user=self.owner, savings=self, amount=amount, timestamp=timestamp, transaction_type='DR',
+                description=f'Converted to {converted_amount} in {receiver.holder}')
+            SavingsTransaction.objects.create(
+                user=self.owner, savings=receiver, amount=converted_amount, timestamp=timestamp,
+                transaction_type='CR', description=f'Converted from {amount} in {self.holder}')
 
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = self,
-            amount = amount,
-            description = 'Fund conversion',
-            timestamp = datetime.now(),
-            transaction_type = 'DR'
-        )
+    def ledger(self, limit=None):
+        """The account's entries, newest first, each with the balance just after it.
+        Balances are worked back from the current balance, so they always end at it."""
+        entries = self.savings_transactions.order_by('-timestamp', '-pk')
+        if limit:
+            entries = entries[:limit]
+        rows, balance = [], self.value
+        for entry in entries:
+            rows.append({'entry': entry, 'balance': balance})
+            if balance is None or entry.amount.currency != balance.currency:
+                balance = None        # an old entry in another currency: earlier balances unknown
+            else:
+                balance = balance - entry.amount if entry.transaction_type == 'CR' else balance + entry.amount
+        return rows
 
-        SavingsTransaction.objects.create(
-            user = self.owner,
-            savings = receiver,
-            amount = converted_amount,
-            description = 'Fund conversion',
-            timestamp = datetime.now(),
-            transaction_type = 'CR'
-        )
+    def flows(self, year):
+        """Money into and out of the account in `year`: {'in': Money, 'out': Money}."""
+        totals = {'in': Money(0, self.value.currency), 'out': Money(0, self.value.currency)}
+        for entry in self.savings_transactions.filter(timestamp__year=year):
+            if entry.amount.currency == self.value.currency:
+                totals['in' if entry.transaction_type == 'CR' else 'out'] += entry.amount
+        return totals
+
+
+def as_aware_datetime(when):
+    """A timezone-aware datetime from a date (start of the day) or a naive datetime."""
+    if not isinstance(when, datetime):
+        when = datetime.combine(when, time())
+    return when if timezone.is_aware(when) else timezone.make_aware(when)
 
 
 class Investment(models.Model):
